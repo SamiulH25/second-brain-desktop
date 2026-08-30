@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'package:ulid/ulid.dart';
 import 'package:watcher/watcher.dart';
 
+import '../ocr/ocr.dart';
 class VaultNote {
   final String id;
   final String title;
@@ -30,7 +31,23 @@ class VaultNote {
   bool get isHandwritten =>
       frontmatter['source'] is Map &&
       (frontmatter['source']['type'] == 'handwritten');
+
+  String get ocrStatus {
+    final src = frontmatter['source'];
+    if (src is Map) return src['ocrStatus']?.toString() ?? OcrStatus.pending;
+    return OcrStatus.pending;
+  }
+
+  List<String> get assetRefs {
+    final src = frontmatter['source'];
+    if (src is Map && src['assetRefs'] is List) {
+      return List<String>.from((src['assetRefs'] as List).map((e) => e.toString()));
+    }
+    return [];
+  }
 }
+
+extension VaultNoteOcr on VaultNote {}
 
 class AssetFile {
   final String relPath; // assets/...
@@ -232,6 +249,69 @@ class Vault {
       scan().then((v) => ctrl.add(v), onError: (_) => ctrl.add([]));
     }
     return ctrl.stream;
+  }
+
+  // --- OCR sidecar I/O ---
+  String sidecarPath(String assetRel) => p.join(path, '$assetRel.ocr.json');
+
+  Future<OcrSidecar?> readOcrSidecar(String assetRel) async {
+    final f = File(sidecarPath(assetRel));
+    if (!await f.exists()) return null;
+    try {
+      final raw = await f.readAsString();
+      final j = jsonDecode(raw) as Map<String, dynamic>;
+      return OcrSidecar.fromJson(j);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> writeOcrSidecar(OcrSidecar sidecar) async {
+    final f = File(sidecarPath(sidecar.assetRel));
+    await f.parent.create(recursive: true);
+    await f.writeAsString(jsonEncode(sidecar.toJson()));
+  }
+
+  Future<void> deleteOcrSidecar(String assetRel) async {
+    final f = File(sidecarPath(assetRel));
+    if (await f.exists()) await f.delete();
+  }
+
+  Future<Map<String, OcrSidecar>> readOcrSidecarsForNote(VaultNote note) async {
+    final out = <String, OcrSidecar>{};
+    for (final rel in note.assetRefs) {
+      final sc = await readOcrSidecar(rel);
+      if (sc != null) out[rel] = sc;
+    }
+    // also catch inline ![ [assets/...]] refs not in frontmatter
+    final inline = RegExp(r'assets\/[^\s\)\"\]]+').allMatches(note.raw).map((m) => m.group(0)!);
+    for (final rel in inline) {
+      if (out.containsKey(rel)) continue;
+      final sc = await readOcrSidecar(rel);
+      if (sc != null) out[rel] = sc;
+    }
+    return out;
+  }
+
+  Future<String> ocrTextForNote(VaultNote note) async {
+    final scs = await readOcrSidecarsForNote(note);
+    if (scs.isEmpty) return '';
+    return scs.values.map((s) => s.text).where((t) => t.trim().isNotEmpty).join('\n\n');
+  }
+
+  Future<void> updateNoteOcrStatus(VaultNote note, String assetRel, String status,
+      {String? model, double? confidence}) async {
+    final existing = await read(note.path);
+    final fm = Map<String, dynamic>.from(existing?.frontmatter ?? note.frontmatter);
+    final src = Map<String, dynamic>.from((fm['source'] as Map?) ?? {});
+    src['ocrStatus'] = status;
+    if (model != null) src['ocrModel'] = model;
+    if (confidence != null) src['ocrConfidence'] = confidence;
+    src['ocrUpdated'] = DateTime.now().toUtc().toIso8601String();
+    fm['source'] = src;
+    fm['updated'] = DateTime.now().toUtc().toIso8601String();
+    final content = _buildContent(fm, existing?.body ?? note.body);
+    await write(note.path, content);
   }
 
   String hash(String content) =>

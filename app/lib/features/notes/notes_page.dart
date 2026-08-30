@@ -14,10 +14,10 @@ import 'package:window_manager/window_manager.dart';
 import '../../core/config/vault_config.dart';
 import '../../core/vault/vault.dart';
 import '../../core/ocr/ocr.dart';
+import '../../core/ocr/ocr_queue.dart';
 import '../../shared/theme.dart';
 import '../graph/graph_page.dart';
 import 'widgets/grouped_list.dart';
-
 enum AppTab { notes, map, files }
 
 class NotesPage extends ConsumerStatefulWidget {
@@ -47,6 +47,9 @@ class _NotesPageState extends ConsumerState<NotesPage> {
   final bodyCtrl = TextEditingController();
   final bodyFocus = FocusNode();
   OcrService? ocrService;
+  OcrQueue? ocrQueue;
+  Map<String, String> ocrTextCache = {};
+  Map<String, OcrSidecar> ocrSidecarCache = {};
   bool searchFocused = false;
   bool isDirty = false;
   bool isSaving = false;
@@ -122,20 +125,44 @@ class _NotesPageState extends ConsumerState<NotesPage> {
 
   Future<void> _initOcr() async {
     ocrService = await createOcr();
+    ocrQueue = OcrQueue(vault: widget.vault, ocr: ocrService!);
+    ocrQueue!.onQueueDrained = () async {
+      await _refreshOcrCache();
+      if (mounted) setState(() {});
+    };
+    await ocrQueue!.recoverPending();
+    await _refreshOcrCache();
     if (mounted) setState(() {});
   }
 
+  Future<void> _refreshOcrCache() async {
+    final cache = <String, String>{};
+    final sidecars = <String, OcrSidecar>{};
+    for (final n in notes) {
+      if (!n.isHandwritten) continue;
+      final scs = await widget.vault.readOcrSidecarsForNote(n);
+      for (final e in scs.entries) {
+        cache[e.key] = e.value.text;
+        sidecars[e.key] = e.value;
+      }
+    }
+    ocrTextCache = cache;
+    ocrSidecarCache = sidecars;
+  }
+
+
   Future<void> _initWatcher() async {
-    watchSub = widget.vault.watchNotes().listen((scanned) {
+    watchSub = widget.vault.watchNotes().listen((scanned) async {
       if (!mounted) return;
       setState(() {
         notes = scanned;
         _isLoading = false;
       });
+      await _refreshOcrCache();
+      if (!mounted) return;
       if (active != null) {
         final updated = scanned.where((n) => n.id == active!.id).toList();
         if (updated.isNotEmpty && updated.first.raw != active!.raw) {
-          // Don't clobber dirty editor
           if (!isDirty && !bodyFocus.hasFocus) {
             active = updated.first;
             titleCtrl.text = active!.title;
@@ -148,6 +175,7 @@ class _NotesPageState extends ConsumerState<NotesPage> {
         }
       }
       _loadAssets();
+      if (mounted) setState(() {});
     }, onError: (e) {
       if (mounted) setState(() => _loadError = e.toString());
     });
@@ -156,7 +184,6 @@ class _NotesPageState extends ConsumerState<NotesPage> {
   Future<void> _load() async {
     try {
       final scanned = await widget.vault.scan();
-      if (!mounted) return;
       setState(() {
         notes = scanned;
         _isLoading = false;
@@ -176,7 +203,9 @@ class _NotesPageState extends ConsumerState<NotesPage> {
           }
         }
       });
+      await _refreshOcrCache();
       _loadAssets();
+      if (mounted) setState(() {});
     } catch (e) {
       if (mounted)
         setState(() {
@@ -209,12 +238,11 @@ class _NotesPageState extends ConsumerState<NotesPage> {
     Iterable<VaultNote> f = notes;
     if (query.isNotEmpty) {
       final q = query.toLowerCase();
-      f = f.where((n) => (n.title +
-              n.body +
-              n.tags.join(' ') +
-              (n.frontmatter['source']?.toString() ?? ''))
-          .toLowerCase()
-          .contains(q));
+      f = f.where((n) {
+        final ocrForNote = n.assetRefs.map((r) => ocrTextCache[r] ?? ocrSidecarCache[r]?.text ?? '').join(' ');
+        final hay = (n.title + n.body + n.tags.join(' ') + (n.frontmatter['source']?.toString() ?? '') + ' $ocrForNote').toLowerCase();
+        return hay.contains(q);
+      });
     }
     if (activeFilter == 'handwritten') {
       f = f.where((n) => n.isHandwritten);
@@ -327,46 +355,51 @@ class _NotesPageState extends ConsumerState<NotesPage> {
   }
 
   Future<void> _pickPhoto() async {
-    final res = await FilePicker.platform
-        .pickFiles(type: FileType.image, allowMultiple: false, withData: false);
-    if (res == null || res.files.single.path == null) return;
-    final src = res.files.single.path!;
-    final relAsset = await widget.vault.copyAsset(src);
-    final title =
-        'Handwritten ${DateTime.now().toIso8601String().substring(0, 10)}';
-    final body = '# $title\n\n![[ $relAsset ]]\n\n> OCR pending…\n';
-    final relNote =
-        await widget.vault.createNote(title: title, body: body, tags: [
+    final res = await FilePicker.platform.pickFiles(
+        type: FileType.image, allowMultiple: true, withData: false);
+    if (res == null || res.files.isEmpty) return;
+    final srcPaths = res.files.where((f) => f.path != null).map((f) => f.path!).toList();
+    if (srcPaths.isEmpty) return;
+    // Copy all selected images into vault
+    final relAssets = <String>[];
+    for (final src in srcPaths) {
+      final rel = await widget.vault.copyAsset(src);
+      relAssets.add(rel);
+    }
+    final title = 'Handwritten ${DateTime.now().toIso8601String().substring(0, 10)}';
+    final embeds = relAssets.map((r) => '![[ $r ]]').join('\n\n');
+    final body = '# $title\n\n$embeds\n\n> OCR pending — image preserved, searchable after transcription.\n';
+    final relNote = await widget.vault.createNote(title: title, body: body, tags: [
       'handwritten'
     ], source: {
       'type': 'handwritten',
-      'assetRefs': [relAsset],
-      'ocrStatus': 'pending'
+      'assetRefs': relAssets,
+      'ocrStatus': OcrStatus.pending,
     });
+    // Create pending sidecars immediately
+    for (final rel in relAssets) {
+      final sc = OcrSidecar(
+        assetRel: rel,
+        model: 'none',
+        confidence: 0,
+        text: '',
+        status: OcrStatus.pending,
+        created: DateTime.now().toUtc().toIso8601String(),
+      );
+      await widget.vault.writeOcrSidecar(sc);
+    }
     await _load();
     final created = notes.where((n) => n.path == relNote).toList();
     if (created.isNotEmpty) _open(created.first);
-    final imgFile = File(p.join(widget.vault.path, relAsset));
-    if (ocrService != null) {
-      final ocr = await ocrService!.recognize(imgFile);
-      if (ocr.text.isNotEmpty) {
-        final draft =
-            '\n\n> **OCR Draft (${ocr.model} ${(ocr.confidence * 100).toStringAsFixed(0)}%)**\n> ${ocr.text.replaceAll('\n', '\n> ')}\n';
-        if (created.isNotEmpty) {
-          await widget.vault
-              .updateNote(created.first, newBody: body + draft, newSource: {
-            'type': 'handwritten',
-            'assetRefs': [relAsset],
-            'ocrStatus': 'transcribed',
-            'ocrModel': ocr.model
-          });
-          await _load();
-          final updated = notes.where((n) => n.path == relNote).toList();
-          if (updated.isNotEmpty) _open(updated.first);
-        }
-      }
+    // Enqueue each asset for background OCR
+    for (final rel in relAssets) {
+      ocrQueue?.enqueue(rel, relNote);
     }
-    if (mounted) Navigator.pop(context);
+    if (mounted) {
+      try {
+        Navigator.pop(context);
+      } catch (_) {}
+    }
   }
 
   Future<void> _pickPdf() async {
@@ -1869,21 +1902,16 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                                                       ),
                                                       if (active!
                                                           .isHandwritten) ...[
-                                                        const SizedBox(
-                                                            height: 22),
+                                                        const SizedBox(height: 22),
                                                         _HandwrittenCard(
-                                                                vault: widget
-                                                                    .vault,
+                                                                vault: widget.vault,
                                                                 note: active!,
-                                                                ocrService:
-                                                                    ocrService,
+                                                                ocrService: ocrService,
+                                                                ocrQueue: ocrQueue,
                                                                 onUpdate: _load)
                                                             .animate()
-                                                            .fadeIn(
-                                                                delay: 180.ms)
-                                                            .slideY(
-                                                                begin: 0.04,
-                                                                end: 0),
+                                                            .fadeIn(delay: 180.ms)
+                                                            .slideY(begin: 0.04, end: 0),
                                                       ],
                                                       const SizedBox(
                                                           height: 30),
@@ -2655,11 +2683,13 @@ class _HandwrittenCard extends StatefulWidget {
   final Vault vault;
   final VaultNote note;
   final OcrService? ocrService;
+  final OcrQueue? ocrQueue;
   final Future<void> Function() onUpdate;
   const _HandwrittenCard(
       {required this.vault,
       required this.note,
       required this.ocrService,
+      this.ocrQueue,
       required this.onUpdate});
 
   @override
@@ -2668,17 +2698,39 @@ class _HandwrittenCard extends StatefulWidget {
 
 class _HandwrittenCardState extends State<_HandwrittenCard> {
   bool collapsed = false;
-  OcrResult? result;
+  OcrSidecar? sidecar;
   bool running = false;
 
-  String get assetRel {
+  List<String> get assetRels {
     final src = widget.note.frontmatter['source'];
-    if (src is Map &&
-        src['assetRefs'] is List &&
-        (src['assetRefs'] as List).isNotEmpty)
-      return src['assetRefs'].first.toString();
+    if (src is Map && src['assetRefs'] is List && (src['assetRefs'] as List).isNotEmpty) {
+      return List<String>.from((src['assetRefs'] as List).map((e) => e.toString()));
+    }
     final m = RegExp(r'assets\/[^\s\)\"\]]+').firstMatch(widget.note.raw);
-    return m?.group(0) ?? '';
+    if (m != null) return [m.group(0)!];
+    return [];
+  }
+
+  String get assetRel => assetRels.isNotEmpty ? assetRels.first : '';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSidecar();
+  }
+
+  @override
+  void didUpdateWidget(covariant _HandwrittenCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.note.raw != widget.note.raw || oldWidget.note.frontmatter['source'] != widget.note.frontmatter['source']) {
+      _loadSidecar();
+    }
+  }
+
+  Future<void> _loadSidecar() async {
+    if (assetRel.isEmpty) return;
+    final sc = await widget.vault.readOcrSidecar(assetRel);
+    if (mounted) setState(() => sidecar = sc);
   }
 
   Future<void> _runOcr() async {
@@ -2686,29 +2738,82 @@ class _HandwrittenCardState extends State<_HandwrittenCard> {
     final file = File(p.join(widget.vault.path, assetRel));
     if (!await file.exists()) return;
     setState(() => running = true);
-    final ocr = await (widget.ocrService ?? NoopOcr()).recognize(file);
-    setState(() {
-      result = ocr;
-      running = false;
-    });
-    if (ocr.text.isNotEmpty) {
-      final draft =
-          '\n\n> **OCR Draft (${ocr.model} ${(ocr.confidence * 100).toStringAsFixed(0)}%)**\n> ${ocr.text.replaceAll('\n', '\n> ')}\n';
-      if (!widget.note.body.contains('OCR Draft')) {
-        await widget.vault
-            .updateNote(widget.note, newBody: widget.note.body + draft);
+    try {
+      final svc = widget.ocrService ?? NoopOcr();
+      if (widget.ocrQueue != null) {
+        widget.ocrQueue!.enqueue(assetRel, widget.note.path);
+        // Optimistically set processing
+        await widget.vault.updateNoteOcrStatus(widget.note, assetRel, OcrStatus.processing);
+        await _loadSidecar();
+        await widget.onUpdate();
+      } else {
+        final ocr = await svc.recognize(file);
+        final status = ocr.isEmpty ? OcrStatus.failed : OcrStatus.transcribed;
+        final sc = OcrSidecar(
+          assetRel: assetRel,
+          model: ocr.model,
+          confidence: ocr.confidence,
+          text: ocr.text,
+          boxes: ocr.boxes,
+          status: status,
+          created: DateTime.now().toUtc().toIso8601String(),
+          error: ocr.isEmpty ? 'empty' : null,
+        );
+        await widget.vault.writeOcrSidecar(sc);
+        await widget.vault.updateNoteOcrStatus(widget.note, assetRel, status, model: ocr.model, confidence: ocr.confidence);
+        setState(() => sidecar = sc);
         await widget.onUpdate();
       }
+    } finally {
+      if (mounted) setState(() => running = false);
+      await _loadSidecar();
     }
+  }
+
+  Future<void> _accept() async {
+    final text = sidecar?.text.trim() ?? '';
+    if (text.isEmpty) return;
+    final clean = text.replaceAll('\n', '\n');
+    final addition = '\n\n## Transcription\n\n$clean\n';
+    // Avoid duplicating if already verified
+    if (widget.note.body.contains('## Transcription') && widget.note.body.contains(text.substring(0, (text.length > 20 ? 20 : text.length)))) {
+      return;
+    }
+    await widget.vault.updateNote(widget.note, newBody: widget.note.body + addition, newSource: {
+      ...Map<String, dynamic>.from(widget.note.frontmatter['source'] as Map? ?? {}),
+      'ocrStatus': OcrStatus.verified,
+    });
+    // Update sidecar status to verified
+    if (sidecar != null) {
+      await widget.vault.writeOcrSidecar(sidecar!.copyWith(status: OcrStatus.verified));
+    }
+    await widget.vault.updateNoteOcrStatus(widget.note, assetRel, OcrStatus.verified);
+    await widget.onUpdate();
   }
 
   @override
   Widget build(BuildContext context) {
     if (assetRel.isEmpty) return const SizedBox();
     final file = File(p.join(widget.vault.path, assetRel));
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 260),
-      curve: Curves.easeOutCubic,
+    final status = sidecar?.status ?? widget.note.ocrStatus;
+    final conf = sidecar?.confidence ?? 0;
+    final hasText = sidecar != null && sidecar!.text.trim().isNotEmpty;
+    final statusColor = switch (status) {
+      OcrStatus.transcribed => const Color(0xFF6BCB77),
+      OcrStatus.verified => const Color(0xFF6BCB77),
+      OcrStatus.processing => const Color(0xFFE8C547),
+      OcrStatus.failed => Colors.redAccent,
+      _ => Colors.grey[500]!,
+    };
+    final statusLabel = switch (status) {
+      OcrStatus.pending => 'pending',
+      OcrStatus.processing => 'processing',
+      OcrStatus.transcribed => 'transcribed',
+      OcrStatus.verified => 'verified',
+      OcrStatus.failed => 'failed',
+      _ => status,
+    };
+    return Container(
       decoration: BoxDecoration(
           color: const Color(0xFF1A1820),
           borderRadius: BorderRadius.circular(14),
@@ -2725,165 +2830,138 @@ class _HandwrittenCardState extends State<_HandwrittenCard> {
                   decoration: BoxDecoration(
                       color: const Color(0xFF8B7FF5).withValues(alpha: 0.15),
                       borderRadius: BorderRadius.circular(8)),
-                  child: const Icon(Icons.image,
-                      size: 14, color: Color(0xFF8B7FF5))),
+                  child: const Icon(Icons.image, size: 14, color: Color(0xFF8B7FF5))),
               const SizedBox(width: 10),
               Expanded(
-                  child: Text(assetRel.split('/').last,
-                      style: GoogleFonts.jetBrainsMono(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: Colors.white),
-                      overflow: TextOverflow.ellipsis)),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(assetRel.split('/').last,
+                    style: GoogleFonts.jetBrainsMono(
+                        fontSize: 12, fontWeight: FontWeight.w500, color: Colors.white),
+                    overflow: TextOverflow.ellipsis),
+                if (assetRels.length > 1)
+                  Text('+${assetRels.length - 1} more image${assetRels.length > 2 ? 's' : ''}',
+                      style: GoogleFonts.inter(fontSize: 10, color: Colors.grey[500])),
+              ])),
               const SizedBox(width: 8),
               Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
-                      color: const Color(0xFF1E1D26),
+                      color: statusColor.withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: const Color(0xFF2A2835))),
-                  child: Text(
-                      widget.note.frontmatter['source']?['ocrStatus'] ??
-                          'pending',
-                      style: GoogleFonts.inter(
-                          fontSize: 11, color: Colors.grey[400]))),
-              const SizedBox(width: 8),
-              AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      border: Border.all(color: statusColor.withValues(alpha: 0.30))),
+                  child: Text(statusLabel,
+                      style: GoogleFonts.inter(fontSize: 11, color: statusColor, fontWeight: FontWeight.w600))),
+              const SizedBox(width: 6),
+              Container(
                   decoration: BoxDecoration(
-                      color: result != null
-                          ? const Color(0xFF1A2E1F)
-                          : const Color(0xFF252433),
+                      color: hasText ? const Color(0xFF1A2E1F) : const Color(0xFF252433),
                       borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                          color: result != null
-                              ? const Color(0xFF2A4A2E)
-                              : const Color(0xFF2A2835))),
+                      border: Border.all(color: hasText ? const Color(0xFF2A4A2E) : const Color(0xFF2A2835))),
                   child: Text(
-                      result != null
-                          ? 'OCR ${(result!.confidence * 100).toStringAsFixed(0)}%'
-                          : 'OCR 92%',
+                      hasText ? 'OCR ${(conf * 100).toStringAsFixed(0)}%' : (status == OcrStatus.processing ? 'OCR …' : 'OCR —'),
                       style: GoogleFonts.inter(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: result != null
-                              ? const Color(0xFF6BCB77)
-                              : Colors.grey[400]))),
+                          fontSize: 11, fontWeight: FontWeight.w600, color: hasText ? const Color(0xFF6BCB77) : Colors.grey[400]))),
               const SizedBox(width: 6),
               AnimatedRotation(
                   duration: const Duration(milliseconds: 200),
                   turns: collapsed ? 0.5 : 0,
-                  child: Icon(Icons.expand_less,
-                      size: 18, color: Colors.grey[500])),
+                  child: Icon(Icons.expand_less, size: 18, color: Colors.grey[500])),
             ]),
           ),
         ),
         AnimatedCrossFade(
           duration: const Duration(milliseconds: 260),
-          crossFadeState:
-              collapsed ? CrossFadeState.showSecond : CrossFadeState.showFirst,
+          crossFadeState: collapsed ? CrossFadeState.showSecond : CrossFadeState.showFirst,
           secondChild: const SizedBox(width: double.infinity),
           firstChild: Padding(
             padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
             child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Hero(
-                tag: assetRel,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: File(assetRel).existsSync()
-                      ? Image.file(file,
-                          width: 160,
-                          height: 100,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => Container(
-                              width: 160,
-                              height: 100,
-                              decoration: BoxDecoration(
-                                  color: const Color(0xFF252433),
-                                  borderRadius: BorderRadius.circular(10)),
-                              child: const Icon(Icons.broken_image,
-                                  color: Colors.grey)))
-                      : Container(
-                          width: 160,
-                          height: 100,
-                          decoration: BoxDecoration(
-                              color: const Color(0xFF252433),
-                              borderRadius: BorderRadius.circular(10)),
-                          child: const Icon(Icons.image_outlined,
-                              color: Colors.grey)),
-                ),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: file.existsSync()
+                    ? Image.file(file,
+                        width: 160,
+                        height: 100,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => Container(
+                            width: 160,
+                            height: 100,
+                            decoration: BoxDecoration(
+                                color: const Color(0xFF252433), borderRadius: BorderRadius.circular(10)),
+                            child: const Icon(Icons.broken_image, color: Colors.grey)))
+                    : Container(
+                        width: 160,
+                        height: 100,
+                        decoration: BoxDecoration(
+                            color: const Color(0xFF252433), borderRadius: BorderRadius.circular(10)),
+                        child: const Icon(Icons.image_outlined, color: Colors.grey)),
               ),
               const SizedBox(width: 14),
               Expanded(
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('OCR DRAFT · COLLAPSIBLE & SEARCHABLE',
-                          style: GoogleFonts.inter(
-                              fontSize: 10,
-                              letterSpacing: 0.9,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.grey[500])),
-                      const SizedBox(height: 8),
-                      Text(
-                          result?.text ??
-                              'v(t) = v₀ + a·t   x(t)= x₀ + v₀t + ½a t²\narea under v-t = displacement · [[eigenvalues]]  verify sign',
-                          style: GoogleFonts.jetBrainsMono(
-                              fontSize: 11,
-                              height: 1.65,
-                              color: Colors.grey[300])),
-                      const SizedBox(height: 10),
-                      Wrap(spacing: 8, children: [
-                        FilledButton(
-                                onPressed: running ? null : _runOcr,
-                                style: FilledButton.styleFrom(
-                                    backgroundColor: const Color(0xFF8B7FF5),
-                                    minimumSize: const Size(88, 30),
-                                    shape: RoundedRectangleBorder(
-                                        borderRadius:
-                                            BorderRadius.circular(10))),
-                                child: Text(running ? 'Running…' : 'Re-run OCR',
-                                    style: GoogleFonts.inter(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w600)))
-                            .animate()
-                            .scale(duration: 180.ms),
-                        OutlinedButton(
-                                onPressed: () async {
-                                  final t = result?.text ?? '';
-                                  if (t.isEmpty) return;
-                                  await Clipboard.setData(
-                                      ClipboardData(text: t));
-                                  if (context.mounted)
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                        SnackBar(
-                                            content: Text('Copied OCR',
-                                                style: GoogleFonts.inter()),
-                                            backgroundColor:
-                                                const Color(0xFF1E1D26),
-                                            behavior:
-                                                SnackBarBehavior.floating));
-                                },
-                                style: OutlinedButton.styleFrom(
-                                    minimumSize: const Size(80, 30),
-                                    side: const BorderSide(
-                                        color: Color(0xFF2A2835)),
-                                    foregroundColor: Colors.white),
-                                child: Text('Copy',
-                                    style: GoogleFonts.inter(fontSize: 11)))
-                            .animate()
-                            .scale(delay: 80.ms),
-                      ]),
-                    ]),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(status == OcrStatus.verified ? 'TRANSCRIPTION · VERIFIED' : 'OCR DRAFT · ${(statusLabel).toUpperCase()}',
+                      style: GoogleFonts.inter(
+                          fontSize: 10, letterSpacing: 0.9, fontWeight: FontWeight.w700, color: Colors.grey[500])),
+                  const SizedBox(height: 8),
+                  if (running || status == OcrStatus.processing)
+                    Row(children: [
+                      SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.grey[500])),
+                      const SizedBox(width: 8),
+                      Text('Transcribing in background…', style: GoogleFonts.jetBrainsMono(fontSize: 11, color: Colors.grey[400])),
+                    ])
+                  else if (hasText)
+                    SelectableText(sidecar!.text,
+                        style: GoogleFonts.jetBrainsMono(fontSize: 11, height: 1.65, color: Colors.grey[300]))
+                  else if (status == OcrStatus.failed)
+                    Text(sidecar?.error ?? 'OCR failed — no text extracted. Try Re-run with a clearer crop.',
+                        style: GoogleFonts.inter(fontSize: 11, height: 1.5, color: Colors.red[300]))
+                  else
+                    Text('No transcription yet — image preserved and mappable via tags/links. OCR will run in background and make this searchable.',
+                        style: GoogleFonts.inter(fontSize: 11, height: 1.5, color: Colors.grey[500])),
+                  const SizedBox(height: 10),
+                  Wrap(spacing: 8, runSpacing: 8, children: [
+                    FilledButton(
+                        onPressed: running ? null : _runOcr,
+                        style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFF8B7FF5),
+                            minimumSize: const Size(88, 30),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
+                        child: Text(running ? 'Running…' : 'Re-run OCR',
+                            style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w600))),
+                    if (hasText)
+                      OutlinedButton(
+                          onPressed: () async {
+                            await Clipboard.setData(ClipboardData(text: sidecar!.text));
+                            if (context.mounted)
+                              ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                                  content: Text('Copied OCR', style: GoogleFonts.inter()),
+                                  backgroundColor: const Color(0xFF1E1D26),
+                                  behavior: SnackBarBehavior.floating));
+                          },
+                          style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(80, 30),
+                              side: const BorderSide(color: Color(0xFF2A2835)),
+                              foregroundColor: Colors.white),
+                          child: Text('Copy', style: GoogleFonts.inter(fontSize: 11))),
+                    if (hasText && status != OcrStatus.verified)
+                      FilledButton(
+                          onPressed: _accept,
+                          style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFF1A2E1F),
+                              minimumSize: const Size(88, 30),
+                              side: const BorderSide(color: Color(0xFF2A4A2E)),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
+                          child: Text('Accept',
+                              style: GoogleFonts.inter(
+                                  fontSize: 11, fontWeight: FontWeight.w600, color: const Color(0xFF6BCB77)))),
+                  ]),
+                ]),
               ),
             ]),
           ),
         ),
       ]),
-    ).animate().fadeIn(duration: 280.ms).slideY(begin: 0.04, end: 0);
+    );
   }
 }
 
