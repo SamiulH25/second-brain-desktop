@@ -1,28 +1,50 @@
 # Second Brain
 
-Local-first school notes vault with graph-mapped ideas, file↔note links, and handwriting → Markdown.
+Local-first notes and knowledge base. Flutter desktop app + Rust sync server + plain markdown vault.
 
-- **App:** Flutter (Android + Linux day-one, Samsung S-Pen future)
-- **Server:** Rust Axum (home server as source of truth)
-- **Vault:** Markdown + YAML frontmatter + `assets/` — git-friendly
+## Stack
 
-See [ARCHITECTURE.md](./ARCHITECTURE.md) for full design.
+- **App** `app/` — Flutter 3.48, Riverpod, drift (SQLite), `window_manager`, `flutter_markdown`
+- **Server** `server/` — Rust Axum 0.7, Tokio, sqlx (optional sync hub)
+- **Vault** `vault/` — `.md` + YAML frontmatter + `assets/` (git-friendly, `blake3` hashed)
 
-## Quick Start
+## Layout
 
-```bash
-# Server (works now, no Flutter needed)
-cd server && cargo run -- --vault ../vault
-
-# App (needs Flutter)
-# yay -S flutter  OR  git clone https://github.com/flutter/flutter.git ~/flutter
-# flutter create .  # inside app/
-```
-
-## Vault Layout
 ```
 vault/
-  notes/           # .md files
-  assets/          # images, PDFs, ink.json
-  .secondbrain/    # db.sqlite (gitignored)
+  notes/            # markdown notes
+  assets/2026/08/30 # images, PDFs
+  .secondbrain/     # drift SQLite, sync state (gitignored)
+app/lib/
+  core/vault, db, sync, ocr
+  features/notes, graph, files
+  shared/theme.dart
 ```
+
+## Development
+
+```bash
+# app — Linux desktop
+cd app
+~/flutter/bin/flutter pub get
+~/flutter/bin/flutter run -d linux        # or build: flutter build linux --debug
+
+# server — optional, only if sync enabled
+cd server
+cargo run -- --vault ../vault --port 2718
+```
+
+Vault defaults to `~/SecondBrain`. Override in Settings → Vault path. The app runs fully offline; sync is opt-in.
+
+## Build
+
+```bash
+cd app
+flutter analyze
+flutter test
+flutter build linux --debug   # bundle at build/linux/x64/debug/bundle/
+```
+
+## License
+
+MIT

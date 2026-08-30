@@ -14,7 +14,9 @@ import 'package:window_manager/window_manager.dart';
 import '../../core/config/vault_config.dart';
 import '../../core/vault/vault.dart';
 import '../../core/ocr/ocr.dart';
+import '../../shared/theme.dart';
 import '../graph/graph_page.dart';
+import 'widgets/grouped_list.dart';
 
 enum AppTab { notes, map, files }
 
@@ -657,6 +659,7 @@ class _NotesPageState extends ConsumerState<NotesPage> {
   void _openFiles() {
     setState(() => selectedTab = AppTab.files);
   }
+
   void _openFilesSheet() {
     // kept for quick sheet access via long-press; not used as primary tab is _buildFilesTab
     showModalBottomSheet(
@@ -665,14 +668,55 @@ class _NotesPageState extends ConsumerState<NotesPage> {
       backgroundColor: Colors.transparent,
       builder: (_) => Container(
         height: MediaQuery.of(context).size.height * 0.75,
-        decoration: const BoxDecoration(color: Color(0xFF1E1D26), borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+        decoration: const BoxDecoration(
+            color: Color(0xFF1E1D26),
+            borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
         child: Column(children: [
           const SizedBox(height: 12),
-          Container(width: 36, height: 4, decoration: BoxDecoration(color: Colors.grey[700], borderRadius: BorderRadius.circular(2))),
+          Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                  color: Colors.grey[700],
+                  borderRadius: BorderRadius.circular(2))),
           const SizedBox(height: 12),
-          Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: Row(children: [Text('Files', style: GoogleFonts.inter(fontWeight: FontWeight.w600, color: Colors.white)), const SizedBox(width: 8), Text('assets/ · ${assets.length} files', style: GoogleFonts.jetBrainsMono(fontSize: 11, color: Colors.grey[500])), const Spacer(), if (orphans.isNotEmpty) Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: Colors.amber.shade900.withValues(alpha: 0.3), borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.amber.shade800)), child: Text('${orphans.length} orphans', style: GoogleFonts.inter(fontSize: 11, color: Colors.amber[200])))])),
+          Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(children: [
+                Text('Files',
+                    style: GoogleFonts.inter(
+                        fontWeight: FontWeight.w600, color: Colors.white)),
+                const SizedBox(width: 8),
+                Text('assets/ · ${assets.length} files',
+                    style: GoogleFonts.jetBrainsMono(
+                        fontSize: 11, color: Colors.grey[500])),
+                const Spacer(),
+                if (orphans.isNotEmpty)
+                  Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                          color: Colors.amber.shade900.withValues(alpha: 0.3),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: Colors.amber.shade800)),
+                      child: Text('${orphans.length} orphans',
+                          style: GoogleFonts.inter(
+                              fontSize: 11, color: Colors.amber[200])))
+              ])),
           const Divider(color: Color(0xFF2A2835)),
-          Expanded(child: assets.isEmpty ? Center(child: Text('No assets — drag images here', style: GoogleFonts.inter(color: Colors.grey[600]))) : ListView.separated(itemCount: assets.length, separatorBuilder: (_, __) => const Divider(height: 1, color: Color(0xFF2A2835)), itemBuilder: (_, i) => _assetRow(assets[i]).animate(delay: (i * 40).ms).fadeIn(duration: 220.ms).slideX(begin: 0.04, end: 0))),
+          Expanded(
+              child: assets.isEmpty
+                  ? Center(
+                      child: Text('No assets — drag images here',
+                          style: GoogleFonts.inter(color: Colors.grey[600])))
+                  : ListView.separated(
+                      itemCount: assets.length,
+                      separatorBuilder: (_, __) =>
+                          const Divider(height: 1, color: Color(0xFF2A2835)),
+                      itemBuilder: (_, i) => _assetRow(assets[i])
+                          .animate(delay: (i * 40).ms)
+                          .fadeIn(duration: 220.ms)
+                          .slideX(begin: 0.04, end: 0))),
         ]),
       ),
     );
@@ -1304,7 +1348,7 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                                                               color: const Color(
                                                                   0xFF8B7FF5))))
                                               ])).animate().fadeIn())
-                                  : _GroupedList(
+                                  : GroupedList(
                                       notes: filtered,
                                       activeId: active?.id,
                                       onOpen: _open),
@@ -2009,21 +2053,20 @@ class _NotesPageState extends ConsumerState<NotesPage> {
       onTap: onTap,
       borderRadius: BorderRadius.circular(20),
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
+        duration: const Duration(milliseconds: 180),
         curve: Curves.easeOutCubic,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
-          color: selected ? const Color(0xFF8B7FF5) : const Color(0xFF1E1D26),
+          color: selected ? AppColors.violet : AppColors.surface,
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-              color:
-                  selected ? const Color(0xFF8B7FF5) : const Color(0xFF2A2835)),
+          border:
+              Border.all(color: selected ? AppColors.violet : AppColors.line),
           boxShadow: selected
               ? [
                   BoxShadow(
-                      color: const Color(0xFF8B7FF5).withValues(alpha: 0.26),
-                      blurRadius: 12,
-                      offset: const Offset(0, 3))
+                      color: AppColors.violet.withValues(alpha: 0.24),
+                      blurRadius: 10,
+                      offset: const Offset(0, 2))
                 ]
               : null,
         ),
@@ -2033,16 +2076,7 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                 fontWeight: FontWeight.w600,
                 color: selected ? Colors.white : Colors.grey[400])),
       ),
-    )
-        .animate(target: selected ? 1 : 0)
-        .scale(
-            duration: 180.ms,
-            begin: const Offset(0.96, 0.96),
-            end: const Offset(1, 1))
-        .shimmer(
-            delay: 200.ms,
-            duration: 420.ms,
-            color: Colors.white.withValues(alpha: 0.12));
+    );
   }
 
   Widget _segBtn(String label, bool selected, VoidCallback onTap) {
@@ -2953,112 +2987,6 @@ class _Seg {
   final String text;
   final bool isMath;
   _Seg(this.text, this.isMath);
-}
-
-class _GroupedList extends StatelessWidget {
-  final List<VaultNote> notes;
-  final String? activeId;
-  final void Function(VaultNote) onOpen;
-  const _GroupedList(
-      {required this.notes, required this.activeId, required this.onOpen});
-
-  @override
-  Widget build(BuildContext context) {
-    final groups = <String, List<VaultNote>>{};
-    for (final n in notes) {
-      final dir = n.path.contains('/') ? n.path.split('/')[1] : 'inbox';
-      groups.putIfAbsent(dir, () => []).add(n);
-    }
-    return ListView(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-      children: groups.entries.expand((e) {
-        return [
-          Padding(
-                  padding: const EdgeInsets.only(left: 4, top: 12, bottom: 6),
-                  child: Text(e.key,
-                      style: GoogleFonts.inter(
-                          fontSize: 10,
-                          letterSpacing: 1.0,
-                          fontWeight: FontWeight.w700,
-                          color: Colors.grey[600])))
-              .animate()
-              .fadeIn(),
-          ...e.value.asMap().entries.map((entry) => _noteTile(entry.value)
-              .animate(delay: (entry.key * 40).ms)
-              .fadeIn(duration: 220.ms)
-              .slideX(begin: -0.04, end: 0, curve: Curves.easeOutCubic)),
-        ];
-      }).toList(),
-    );
-  }
-
-  Widget _noteTile(VaultNote n) {
-    final isActive = n.id == activeId;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: InkWell(
-        onTap: () => onOpen(n),
-        borderRadius: BorderRadius.circular(12),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-          margin: const EdgeInsets.only(bottom: 6),
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: isActive ? const Color(0xFF1E1D26) : Colors.transparent,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-                color: isActive
-                    ? const Color(0xFF8B7FF5).withValues(alpha: 0.35)
-                    : Colors.transparent),
-            boxShadow: isActive
-                ? [
-                    BoxShadow(
-                        color: const Color(0xFF8B7FF5).withValues(alpha: 0.12),
-                        blurRadius: 16,
-                        offset: const Offset(0, 4))
-                  ]
-                : null,
-          ),
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              Expanded(
-                  child: Text(n.title,
-                      style: GoogleFonts.inter(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: isActive ? Colors.white : Colors.grey[300]),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis)),
-              if (n.isHandwritten)
-                Container(
-                    width: 7,
-                    height: 7,
-                    decoration: BoxDecoration(
-                        color: Colors.amber,
-                        shape: BoxShape.circle,
-                        boxShadow: [
-                          BoxShadow(
-                              color: Colors.amber.withValues(alpha: 0.5),
-                              blurRadius: 6)
-                        ])),
-            ]),
-            const SizedBox(height: 4),
-            Text(n.body.replaceAll('\n', ' ').take(74),
-                style: GoogleFonts.inter(
-                    fontSize: 11.5, color: Colors.grey[500], height: 1.45),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis),
-            const SizedBox(height: 7),
-            Text(n.path,
-                style: GoogleFonts.jetBrainsMono(
-                    fontSize: 10, color: Colors.grey[600])),
-          ]),
-        ),
-      ),
-    );
-  }
 }
 
 extension _Take on String {
