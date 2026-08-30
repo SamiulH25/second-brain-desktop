@@ -5,7 +5,11 @@ class OcrResult {
   final double confidence;
   final String model;
   final List<Rect> boxes;
-  const OcrResult({required this.text, required this.confidence, required this.model, this.boxes = const []});
+  const OcrResult(
+      {required this.text,
+      required this.confidence,
+      required this.model,
+      this.boxes = const []});
   static const empty = OcrResult(text: '', confidence: 0, model: 'none');
 }
 
@@ -43,14 +47,24 @@ class TesseractOcr implements OcrService {
     if (!available) return OcrResult.empty;
     final tmp = File('${image.path}.ocr.txt');
     try {
-      final r = await Process.run('tesseract', [image.path, tmp.path.replaceAll('.txt', ''), '-c', 'tessedit_create_hocr=0']);
-      if (r.exitCode != 0) return const OcrResult(text: '', confidence: 0, model: 'tesseract');
+      final r = await Process.run('tesseract', [
+        image.path,
+        tmp.path.replaceAll('.txt', ''),
+        '-c',
+        'tessedit_create_hocr=0'
+      ]);
+      if (r.exitCode != 0)
+        return const OcrResult(text: '', confidence: 0, model: 'tesseract');
       final outFile = File('${tmp.path.replaceAll('.txt', '')}.txt');
-      if (!await outFile.exists()) return const OcrResult(text: '', confidence: 0, model: 'tesseract');
+      if (!await outFile.exists())
+        return const OcrResult(text: '', confidence: 0, model: 'tesseract');
       final text = await outFile.readAsString();
-      try { await outFile.delete(); } catch (_) {}
+      try {
+        await outFile.delete();
+      } catch (_) {}
       final conf = text.trim().isEmpty ? 0.0 : 0.85;
-      return OcrResult(text: text.trim(), confidence: conf, model: 'tesseract@5');
+      return OcrResult(
+          text: text.trim(), confidence: conf, model: 'tesseract@5');
     } catch (_) {
       return const OcrResult(text: '', confidence: 0, model: 'tesseract');
     }

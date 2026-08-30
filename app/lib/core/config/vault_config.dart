@@ -33,7 +33,8 @@ class VaultConfig {
     }
     // ensure home vault exists
     try {
-      await Directory(p.join(homeVault, 'notes', '_inbox')).create(recursive: true);
+      await Directory(p.join(homeVault, 'notes', '_inbox'))
+          .create(recursive: true);
       await Directory(p.join(homeVault, 'assets')).create(recursive: true);
     } catch (_) {}
     return homeVault;

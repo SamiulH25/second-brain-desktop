@@ -17,9 +17,19 @@ class VaultNote {
   final List<String> tags;
   final String raw; // full file content
 
-  VaultNote({required this.id, required this.title, required this.path, required this.body, required this.frontmatter, required this.links, required this.tags, required this.raw});
+  VaultNote(
+      {required this.id,
+      required this.title,
+      required this.path,
+      required this.body,
+      required this.frontmatter,
+      required this.links,
+      required this.tags,
+      required this.raw});
 
-  bool get isHandwritten => frontmatter['source'] is Map && (frontmatter['source']['type'] == 'handwritten');
+  bool get isHandwritten =>
+      frontmatter['source'] is Map &&
+      (frontmatter['source']['type'] == 'handwritten');
 }
 
 class AssetFile {
@@ -29,7 +39,13 @@ class AssetFile {
   final DateTime modified;
   final bool isImage;
   final bool isPdf;
-  AssetFile({required this.relPath, required this.name, required this.bytes, required this.modified, required this.isImage, required this.isPdf});
+  AssetFile(
+      {required this.relPath,
+      required this.name,
+      required this.bytes,
+      required this.modified,
+      required this.isImage,
+      required this.isPdf});
 }
 
 class Vault {
@@ -42,7 +58,11 @@ class Vault {
   Future<List<VaultNote>> scan() async {
     final dir = Directory(notesRoot);
     if (!await dir.exists()) return [];
-    final files = await dir.list(recursive: true).where((e) => e is File && e.path.endsWith('.md')).cast<File>().toList();
+    final files = await dir
+        .list(recursive: true)
+        .where((e) => e is File && e.path.endsWith('.md'))
+        .cast<File>()
+        .toList();
     final notes = <VaultNote>[];
     for (final f in files) {
       try {
@@ -52,8 +72,12 @@ class Vault {
       } catch (_) {}
     }
     notes.sort((a, b) {
-      final at = a.frontmatter['updated']?.toString() ?? a.frontmatter['created']?.toString() ?? '';
-      final bt = b.frontmatter['updated']?.toString() ?? b.frontmatter['created']?.toString() ?? '';
+      final at = a.frontmatter['updated']?.toString() ??
+          a.frontmatter['created']?.toString() ??
+          '';
+      final bt = b.frontmatter['updated']?.toString() ??
+          b.frontmatter['created']?.toString() ??
+          '';
       return bt.compareTo(at);
     });
     return notes;
@@ -73,12 +97,20 @@ class Vault {
   }
 
   /// Create a new typed or handwritten note; returns relPath
-  Future<String> createNote({required String title, String body = '', List<String> tags = const [], Map<String, dynamic>? source}) async {
+  Future<String> createNote(
+      {required String title,
+      String body = '',
+      List<String> tags = const [],
+      Map<String, dynamic>? source}) async {
     final id = Ulid().toString();
     final effectiveSource = source ?? const {'type': 'typed'};
     final now = DateTime.now().toUtc().toIso8601String();
-    final safeTitle = title.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '-').replaceAll(RegExp(r'^-+|-+$'), '');
-    final filename = '${safeTitle.isEmpty ? id.toLowerCase() : '${safeTitle.substring(0, safeTitle.length.clamp(0, 40))}-${id.toLowerCase().substring(0, 6)}'}.md';
+    final safeTitle = title
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+        .replaceAll(RegExp(r'^-+|-+$'), '');
+    final filename =
+        '${safeTitle.isEmpty ? id.toLowerCase() : '${safeTitle.substring(0, safeTitle.length.clamp(0, 40))}-${id.toLowerCase().substring(0, 6)}'}.md';
     final relPath = p.join('notes', '_inbox', filename);
     final fm = {
       'id': id,
@@ -99,9 +131,14 @@ class Vault {
   }
 
   /// Update existing note preserving frontmatter fields not overridden
-  Future<void> updateNote(VaultNote note, {String? newTitle, String? newBody, List<String>? newTags, Map<String, dynamic>? newSource}) async {
+  Future<void> updateNote(VaultNote note,
+      {String? newTitle,
+      String? newBody,
+      List<String>? newTags,
+      Map<String, dynamic>? newSource}) async {
     final existing = await read(note.path);
-    final fm = Map<String, dynamic>.from(existing?.frontmatter ?? note.frontmatter);
+    final fm =
+        Map<String, dynamic>.from(existing?.frontmatter ?? note.frontmatter);
     if (newTitle != null) fm['title'] = newTitle;
     if (newTags != null) fm['tags'] = newTags;
     if (newSource != null) fm['source'] = newSource;
@@ -115,7 +152,11 @@ class Vault {
   Future<String> copyAsset(String sourceAbsolutePath) async {
     final now = DateTime.now();
     final ext = p.extension(sourceAbsolutePath).toLowerCase();
-    final dir = p.join(assetsRoot, now.year.toString(), now.month.toString().padLeft(2, '0'), now.day.toString().padLeft(2, '0'));
+    final dir = p.join(
+        assetsRoot,
+        now.year.toString(),
+        now.month.toString().padLeft(2, '0'),
+        now.day.toString().padLeft(2, '0'));
     await Directory(dir).create(recursive: true);
     final name = '${Ulid().toString().toLowerCase()}$ext';
     final dest = p.join(dir, name);
@@ -126,7 +167,11 @@ class Vault {
   Future<List<AssetFile>> scanAssets() async {
     final dir = Directory(assetsRoot);
     if (!await dir.exists()) return [];
-    final files = await dir.list(recursive: true).where((e) => e is File).cast<File>().toList();
+    final files = await dir
+        .list(recursive: true)
+        .where((e) => e is File)
+        .cast<File>()
+        .toList();
     final out = <AssetFile>[];
     for (final f in files) {
       final stat = await f.stat();
@@ -137,7 +182,8 @@ class Vault {
         name: p.basename(rel),
         bytes: stat.size,
         modified: stat.modified,
-        isImage: ['.jpg', '.jpeg', '.png', '.heic', '.webp', '.gif'].contains(ext),
+        isImage:
+            ['.jpg', '.jpeg', '.png', '.heic', '.webp', '.gif'].contains(ext),
         isPdf: ext == '.pdf',
       ));
     }
@@ -149,7 +195,8 @@ class Vault {
     final assets = await scanAssets();
     final referenced = <String>{};
     for (final n in notes) {
-      for (final m in RegExp(r'assets\/[^\s\)\"\]]+').allMatches(n.raw + n.body)) {
+      for (final m
+          in RegExp(r'assets\/[^\s\)\"\]]+').allMatches(n.raw + n.body)) {
         referenced.add(m.group(0)!);
       }
       final src = n.frontmatter['source'];
@@ -186,7 +233,9 @@ class Vault {
     }
     return ctrl.stream;
   }
-  String hash(String content) => sha256.convert(utf8.encode(content)).toString().substring(0, 16);
+
+  String hash(String content) =>
+      sha256.convert(utf8.encode(content)).toString().substring(0, 16);
 
   String _buildContent(Map<String, dynamic> fm, String body) {
     final buf = StringBuffer('---\n');
@@ -195,10 +244,16 @@ class Vault {
       m.forEach((k, v) {
         final pad = '  ' * indent;
         if (v is String) {
-          final needsQuote = v.contains(':') || v.contains('#') || v.contains('[') || v.startsWith(' ') || v.isEmpty;
-          buf.writeln('$pad$k: ${needsQuote ? '"${v.replaceAll('"', '\\"')}"' : v}');
+          final needsQuote = v.contains(':') ||
+              v.contains('#') ||
+              v.contains('[') ||
+              v.startsWith(' ') ||
+              v.isEmpty;
+          buf.writeln(
+              '$pad$k: ${needsQuote ? '"${v.replaceAll('"', '\\"')}"' : v}');
         } else if (v is List) {
-          buf.writeln('$pad$k: [${v.map((e) => e is String ? e : e.toString()).join(', ')}]');
+          buf.writeln(
+              '$pad$k: [${v.map((e) => e is String ? e : e.toString()).join(', ')}]');
         } else if (v is Map) {
           buf.writeln('$pad$k:');
           writeMap(v, indent + 1);
@@ -209,6 +264,7 @@ class Vault {
         }
       });
     }
+
     writeMap(fm, 0);
     buf.writeln('---');
     buf.writeln();
@@ -226,21 +282,39 @@ class Vault {
     if (m != null) {
       try {
         final yaml = loadYaml(m.group(1)!);
-        if (yaml is YamlMap) fm = Map<String, dynamic>.from(yaml.map((k, v) => MapEntry(k.toString(), _yamlToDynamic(v))));
+        if (yaml is YamlMap)
+          fm = Map<String, dynamic>.from(
+              yaml.map((k, v) => MapEntry(k.toString(), _yamlToDynamic(v))));
       } catch (_) {}
       body = m.group(2)!;
     }
     final id = fm['id']?.toString() ?? p.basenameWithoutExtension(relPath);
     final title = fm['title']?.toString() ?? id;
-    final links = RegExp(r'\[\[([^\]|]+)').allMatches(body).map((e) => e.group(1)!.trim()).toList();
-    final tagsBody = RegExp(r'#([\w-]+)').allMatches(body).map((e) => e.group(1)!).toList();
-    final fmTags = (fm['tags'] is List) ? List<String>.from((fm['tags'] as List).map((e) => e.toString())) : <String>[];
+    final links = RegExp(r'\[\[([^\]|]+)')
+        .allMatches(body)
+        .map((e) => e.group(1)!.trim())
+        .toList();
+    final tagsBody =
+        RegExp(r'#([\w-]+)').allMatches(body).map((e) => e.group(1)!).toList();
+    final fmTags = (fm['tags'] is List)
+        ? List<String>.from((fm['tags'] as List).map((e) => e.toString()))
+        : <String>[];
     final allTags = {...tagsBody, ...fmTags}.toList();
-    return VaultNote(id: id, title: title, path: relPath, body: body, frontmatter: fm, links: links, tags: allTags, raw: fullRaw);
+    return VaultNote(
+        id: id,
+        title: title,
+        path: relPath,
+        body: body,
+        frontmatter: fm,
+        links: links,
+        tags: allTags,
+        raw: fullRaw);
   }
 
   dynamic _yamlToDynamic(dynamic v) {
-    if (v is YamlMap) return Map<String, dynamic>.from(v.map((k, val) => MapEntry(k.toString(), _yamlToDynamic(val))));
+    if (v is YamlMap)
+      return Map<String, dynamic>.from(
+          v.map((k, val) => MapEntry(k.toString(), _yamlToDynamic(val))));
     if (v is YamlList) return v.map(_yamlToDynamic).toList();
     return v;
   }
