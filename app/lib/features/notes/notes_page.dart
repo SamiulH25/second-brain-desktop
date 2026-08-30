@@ -1,0 +1,3066 @@
+import 'dart:async';
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter_math_fork/flutter_math.dart';
+import 'package:flutter_animate/flutter_animate.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:path/path.dart' as p;
+import 'package:window_manager/window_manager.dart';
+
+import '../../core/config/vault_config.dart';
+import '../../core/vault/vault.dart';
+import '../../core/ocr/ocr.dart';
+import '../graph/graph_page.dart';
+
+enum AppTab { notes, map, files }
+
+class NotesPage extends ConsumerStatefulWidget {
+  final Vault vault;
+  final void Function(String mode)? onThemeChanged;
+  final String? themeModeStr;
+  const NotesPage(
+      {super.key, required this.vault, this.onThemeChanged, this.themeModeStr});
+  @override
+  ConsumerState<NotesPage> createState() => _NotesPageState();
+}
+
+class _NotesPageState extends ConsumerState<NotesPage> {
+  List<VaultNote> notes = [];
+  VaultNote? active;
+  String query = '';
+  bool preview = false;
+  String activeFilter = 'all';
+  bool syncEnabled = false;
+  List<AssetFile> assets = [];
+  List<AssetFile> orphans = [];
+  StreamSubscription? watchSub;
+  OverlayEntry? autocompleteOverlay;
+  final searchCtrl = TextEditingController();
+  final searchFocus = FocusNode();
+  final titleCtrl = TextEditingController();
+  final bodyCtrl = TextEditingController();
+  final bodyFocus = FocusNode();
+  OcrService? ocrService;
+  bool searchFocused = false;
+  bool isDirty = false;
+  bool isSaving = false;
+  Timer? autosaveTimer;
+  double sidebarWidth = 300;
+  int selectedAutocompleteIndex = 0;
+  List<VaultNote> wikiCandidates = [];
+  List<String> tagCandidates = [];
+  int autocompleteStart = 0;
+  bool autocompleteIsWiki = true;
+  final LayerLink _autocompleteLink = LayerLink();
+  bool _isLoading = true;
+  String? _loadError;
+  bool inspectorOpen = true;
+  bool railVisible = true;
+  bool listVisible = true;
+  AppTab selectedTab = AppTab.notes;
+  @override
+  void initState() {
+    super.initState();
+    _loadSidebarWidth();
+    _load();
+    _loadAssets();
+    _initWatcher();
+    _initOcr();
+    titleCtrl.addListener(_onDirty);
+    bodyCtrl.addListener(_onBodyChangedCombined);
+    searchFocus.addListener(
+        () => setState(() => searchFocused = searchFocus.hasFocus));
+    bodyFocus.addListener(() {
+      if (!bodyFocus.hasFocus) _hideAutocomplete();
+    });
+  }
+
+  Future<void> _loadSidebarWidth() async {
+    sidebarWidth = await VaultConfig.getSidebarWidth();
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    autosaveTimer?.cancel();
+    watchSub?.cancel();
+    autocompleteOverlay?.remove();
+    searchCtrl.dispose();
+    searchFocus.dispose();
+    titleCtrl.dispose();
+    bodyCtrl.dispose();
+    bodyFocus.dispose();
+    super.dispose();
+  }
+
+  void _onDirty() {
+    if (active == null) return;
+    final dirty =
+        titleCtrl.text != active!.title || bodyCtrl.text != active!.body;
+    if (dirty != isDirty) setState(() => isDirty = dirty);
+    if (dirty) _scheduleAutosave();
+  }
+
+  void _onBodyChangedCombined() {
+    _onDirty();
+    _onBodyChanged();
+  }
+
+  void _scheduleAutosave() {
+    autosaveTimer?.cancel();
+    if (!isDirty) return;
+    autosaveTimer = Timer(const Duration(milliseconds: 1400), () {
+      if (isDirty && !isSaving) _save(silent: true);
+    });
+  }
+
+  Future<void> _initOcr() async {
+    ocrService = await createOcr();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _initWatcher() async {
+    watchSub = widget.vault.watchNotes().listen((scanned) {
+      if (!mounted) return;
+      setState(() {
+        notes = scanned;
+        _isLoading = false;
+      });
+      if (active != null) {
+        final updated = scanned.where((n) => n.id == active!.id).toList();
+        if (updated.isNotEmpty && updated.first.raw != active!.raw) {
+          // Don't clobber dirty editor
+          if (!isDirty && !bodyFocus.hasFocus) {
+            active = updated.first;
+            titleCtrl.text = active!.title;
+            bodyCtrl.text = active!.body;
+            isDirty = false;
+          } else {
+            active = updated.first;
+          }
+          _updateWindowTitle();
+        }
+      }
+      _loadAssets();
+    }, onError: (e) {
+      if (mounted) setState(() => _loadError = e.toString());
+    });
+  }
+
+  Future<void> _load() async {
+    try {
+      final scanned = await widget.vault.scan();
+      if (!mounted) return;
+      setState(() {
+        notes = scanned;
+        _isLoading = false;
+        _loadError = null;
+        if (active == null && scanned.isNotEmpty) {
+          final preferred = scanned.where((n) => n.id == '01J8XK7M').toList();
+          active = preferred.isNotEmpty ? preferred.first : scanned.first;
+          titleCtrl.text = active!.title;
+          bodyCtrl.text = active!.body;
+          isDirty = false;
+          _updateWindowTitle();
+        } else if (active != null) {
+          final updated = scanned.where((n) => n.id == active!.id).toList();
+          if (updated.isNotEmpty && !isDirty) {
+            active = updated.first;
+            _updateWindowTitle();
+          }
+        }
+      });
+      _loadAssets();
+    } catch (e) {
+      if (mounted)
+        setState(() {
+          _isLoading = false;
+          _loadError = e.toString();
+        });
+    }
+  }
+
+  void _updateWindowTitle() {
+    if (active == null) return;
+    try {
+      windowManager.setTitle('${active!.title} — Second Brain');
+    } catch (_) {}
+  }
+
+  Future<void> _loadAssets() async {
+    try {
+      final a = await widget.vault.scanAssets();
+      final o = await widget.vault.findOrphans(notes);
+      if (!mounted) return;
+      setState(() {
+        assets = a;
+        orphans = o;
+      });
+    } catch (_) {}
+  }
+
+  List<VaultNote> get filtered {
+    Iterable<VaultNote> f = notes;
+    if (query.isNotEmpty) {
+      final q = query.toLowerCase();
+      f = f.where((n) => (n.title +
+              n.body +
+              n.tags.join(' ') +
+              (n.frontmatter['source']?.toString() ?? ''))
+          .toLowerCase()
+          .contains(q));
+    }
+    if (activeFilter == 'handwritten') {
+      f = f.where((n) => n.isHandwritten);
+    } else if (activeFilter == 'physics') {
+      f = f.where((n) =>
+          n.tags.contains('physics') ||
+          n.tags.contains('kinematics') ||
+          n.path.contains('physics'));
+    }
+    return f.toList();
+  }
+
+  void _open(VaultNote n) async {
+    if (isDirty) {
+      await _save(silent: true);
+    }
+    setState(() {
+      active = n;
+      titleCtrl.text = n.title;
+      bodyCtrl.text = n.body;
+      preview = false;
+      isDirty = false;
+    });
+    _hideAutocomplete();
+    _updateWindowTitle();
+  }
+
+  Future<void> _save({bool silent = false}) async {
+    if (active == null) return;
+    if (!isDirty && silent) return;
+    setState(() => isSaving = true);
+    try {
+      await widget.vault.updateNote(active!,
+          newTitle: titleCtrl.text, newBody: bodyCtrl.text);
+      await _load();
+      if (mounted) {
+        setState(() {
+          isDirty = false;
+          isSaving = false;
+        });
+        if (!silent) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text('Saved — ${active!.title}',
+                style: GoogleFonts.inter(fontSize: 12)),
+            behavior: SnackBarBehavior.floating,
+            backgroundColor: const Color(0xFF1E1D26),
+            duration: const Duration(milliseconds: 1100),
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+                side: const BorderSide(color: Color(0xFF2A2835))),
+          ));
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => isSaving = false);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text('Save failed: $e'),
+            backgroundColor: Colors.red.shade900));
+      }
+    }
+  }
+
+  Future<void> _createTyped() async {
+    if (isDirty) await _save(silent: true);
+    final title =
+        'Untitled ${DateTime.now().toIso8601String().substring(0, 10)}';
+    final rel = await widget.vault
+        .createNote(title: title, body: '# $title\n\n', tags: []);
+    await _load();
+    final created = notes.where((n) => n.path == rel).toList();
+    if (created.isNotEmpty) _open(created.first);
+  }
+
+  Future<void> _deleteActive() async {
+    if (active == null) return;
+    final confirm = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+              backgroundColor: const Color(0xFF1E1D26),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: const BorderSide(color: Color(0xFF2A2835))),
+              title: Text('Delete note?',
+                  style: GoogleFonts.inter(color: Colors.white)),
+              content: Text(
+                  'Delete ${active!.title}? This moves the file to trash (deletes .md).',
+                  style:
+                      GoogleFonts.inter(color: Colors.grey[400], fontSize: 13)),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(c, false),
+                    child: Text('Cancel',
+                        style: GoogleFonts.inter(color: Colors.grey[400]))),
+                FilledButton(
+                    style: FilledButton.styleFrom(
+                        backgroundColor: Colors.red.shade700),
+                    onPressed: () => Navigator.pop(c, true),
+                    child: Text('Delete',
+                        style: GoogleFonts.inter(color: Colors.white)))
+              ],
+            ));
+    if (confirm != true) return;
+    await widget.vault.deleteNote(active!.path);
+    setState(() {
+      active = null;
+      isDirty = false;
+    });
+    await _load();
+  }
+
+  Future<void> _pickPhoto() async {
+    final res = await FilePicker.platform
+        .pickFiles(type: FileType.image, allowMultiple: false, withData: false);
+    if (res == null || res.files.single.path == null) return;
+    final src = res.files.single.path!;
+    final relAsset = await widget.vault.copyAsset(src);
+    final title =
+        'Handwritten ${DateTime.now().toIso8601String().substring(0, 10)}';
+    final body = '# $title\n\n![[ $relAsset ]]\n\n> OCR pending…\n';
+    final relNote =
+        await widget.vault.createNote(title: title, body: body, tags: [
+      'handwritten'
+    ], source: {
+      'type': 'handwritten',
+      'assetRefs': [relAsset],
+      'ocrStatus': 'pending'
+    });
+    await _load();
+    final created = notes.where((n) => n.path == relNote).toList();
+    if (created.isNotEmpty) _open(created.first);
+    final imgFile = File(p.join(widget.vault.path, relAsset));
+    if (ocrService != null) {
+      final ocr = await ocrService!.recognize(imgFile);
+      if (ocr.text.isNotEmpty) {
+        final draft =
+            '\n\n> **OCR Draft (${ocr.model} ${(ocr.confidence * 100).toStringAsFixed(0)}%)**\n> ${ocr.text.replaceAll('\n', '\n> ')}\n';
+        if (created.isNotEmpty) {
+          await widget.vault
+              .updateNote(created.first, newBody: body + draft, newSource: {
+            'type': 'handwritten',
+            'assetRefs': [relAsset],
+            'ocrStatus': 'transcribed',
+            'ocrModel': ocr.model
+          });
+          await _load();
+          final updated = notes.where((n) => n.path == relNote).toList();
+          if (updated.isNotEmpty) _open(updated.first);
+        }
+      }
+    }
+    if (mounted) Navigator.pop(context);
+  }
+
+  Future<void> _pickPdf() async {
+    final res = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['pdf'],
+        allowMultiple: false);
+    if (res == null || res.files.single.path == null) return;
+    final src = res.files.single.path!;
+    final relAsset = await widget.vault.copyAsset(src);
+    final title = p.basenameWithoutExtension(src);
+    final body =
+        '# $title\n\n![[ $relAsset ]]\n\n*PDF imported ${DateTime.now().toIso8601String().substring(0, 10)}*\n';
+    final relNote =
+        await widget.vault.createNote(title: title, body: body, tags: [
+      'pdf'
+    ], source: {
+      'type': 'import',
+      'assetRefs': [relAsset]
+    });
+    await _load();
+    final created = notes.where((n) => n.path == relNote).toList();
+    if (created.isNotEmpty) _open(created.first);
+    if (mounted) Navigator.pop(context);
+  }
+
+  void _onBodyChanged() {
+    final text = bodyCtrl.text;
+    final sel = bodyCtrl.selection;
+    if (!sel.isValid || sel.baseOffset < 0 || !bodyFocus.hasFocus) {
+      _hideAutocomplete();
+      return;
+    }
+    final before = text.substring(0, sel.baseOffset);
+    final wikim = RegExp(r'\[\[([^\]\n]*)$').firstMatch(before);
+    final tagm = RegExp(r'#([\w-]*)$').firstMatch(before);
+    if (wikim != null) {
+      final q = wikim.group(1)!.toLowerCase();
+      final candidates = notes
+          .where((n) =>
+              n.title.toLowerCase().contains(q) ||
+              n.id.toLowerCase().contains(q))
+          .take(6)
+          .toList();
+      if (candidates.isNotEmpty) {
+        wikiCandidates = candidates;
+        tagCandidates = [];
+        autocompleteIsWiki = true;
+        autocompleteStart = sel.baseOffset - q.length - 2;
+        selectedAutocompleteIndex = 0;
+        _showAutocomplete();
+        return;
+      }
+    }
+    if (tagm != null) {
+      final q = tagm.group(1)!.toLowerCase();
+      final allTags = notes
+          .expand((n) => n.tags)
+          .toSet()
+          .where((t) => t.toLowerCase().contains(q))
+          .take(6)
+          .toList();
+      if (allTags.isNotEmpty) {
+        tagCandidates = allTags;
+        wikiCandidates = [];
+        autocompleteIsWiki = false;
+        autocompleteStart = sel.baseOffset - q.length - 1;
+        selectedAutocompleteIndex = 0;
+        _showAutocomplete();
+        return;
+      }
+    }
+    _hideAutocomplete();
+  }
+
+  void _showAutocomplete() {
+    _hideAutocomplete();
+    final overlay = Overlay.of(context);
+    autocompleteOverlay = OverlayEntry(builder: (c) {
+      final isWiki = autocompleteIsWiki;
+      final items = isWiki ? wikiCandidates : tagCandidates;
+      return CompositedTransformFollower(
+        link: _autocompleteLink,
+        showWhenUnlinked: false,
+        offset: const Offset(0, 8),
+        child: Align(
+          alignment: Alignment.topLeft,
+          child: Material(
+            elevation: 16,
+            borderRadius: BorderRadius.circular(12),
+            color: const Color(0xFF1E1D26),
+            shadowColor: Colors.black.withValues(alpha: 0.5),
+            child: Container(
+              width: isWiki ? 340 : 240,
+              constraints: const BoxConstraints(maxHeight: 280),
+              decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFF2A2835))),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                    child: Row(children: [
+                      Icon(isWiki ? Icons.link : Icons.tag,
+                          size: 12, color: Colors.grey[500]),
+                      const SizedBox(width: 6),
+                      Text(
+                          isWiki
+                              ? 'WIKILINK — ↑↓ ↵ to insert · Esc to dismiss'
+                              : 'TAG — ↑↓ ↵ to insert',
+                          style: GoogleFonts.jetBrainsMono(
+                              fontSize: 10,
+                              color: Colors.grey[500],
+                              letterSpacing: 0.5)),
+                    ]),
+                  ),
+                  const Divider(height: 1, color: Color(0xFF2A2835)),
+                  Flexible(
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      itemCount: items.length,
+                      itemBuilder: (_, i) {
+                        final selected = i == selectedAutocompleteIndex;
+                        if (isWiki) {
+                          final n = wikiCandidates[i];
+                          return InkWell(
+                            onTap: () => _applyAutocomplete(i),
+                            child: Container(
+                              color: selected
+                                  ? const Color(0xFF8B7FF5)
+                                      .withValues(alpha: 0.18)
+                                  : Colors.transparent,
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 8),
+                              child: Row(children: [
+                                Container(
+                                    width: 6,
+                                    height: 6,
+                                    decoration: BoxDecoration(
+                                        color: selected
+                                            ? const Color(0xFF8B7FF5)
+                                            : Colors.grey[600],
+                                        shape: BoxShape.circle)),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                    child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                      Text(n.title,
+                                          style: GoogleFonts.inter(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
+                                              color: selected
+                                                  ? Colors.white
+                                                  : Colors.grey[200])),
+                                      Text(n.path,
+                                          style: GoogleFonts.jetBrainsMono(
+                                              fontSize: 10,
+                                              color: Colors.grey[500]),
+                                          overflow: TextOverflow.ellipsis),
+                                    ])),
+                                if (selected)
+                                  Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                          color: const Color(0xFF8B7FF5),
+                                          borderRadius:
+                                              BorderRadius.circular(8)),
+                                      child: Text('↵',
+                                          style: GoogleFonts.inter(
+                                              fontSize: 10,
+                                              color: Colors.white))),
+                              ]),
+                            ),
+                          );
+                        } else {
+                          final t = tagCandidates[i];
+                          return InkWell(
+                            onTap: () => _applyAutocomplete(i),
+                            child: Container(
+                              color: selected
+                                  ? const Color(0xFF8B7FF5)
+                                      .withValues(alpha: 0.18)
+                                  : Colors.transparent,
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 9),
+                              child: Row(children: [
+                                Text('#$t',
+                                    style: GoogleFonts.jetBrainsMono(
+                                        fontSize: 12,
+                                        color: selected
+                                            ? Colors.white
+                                            : Colors.grey[300])),
+                                const Spacer(),
+                                if (selected)
+                                  const Icon(Icons.keyboard_return,
+                                      size: 14, color: Color(0xFF8B7FF5)),
+                              ]),
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    });
+    overlay.insert(autocompleteOverlay!);
+  }
+
+  void _applyAutocomplete(int index) {
+    if (autocompleteOverlay == null) return;
+    final isWiki = autocompleteIsWiki;
+    final old = bodyCtrl.text;
+    final sel = bodyCtrl.selection.baseOffset;
+    String insert;
+    if (isWiki) {
+      if (index < 0 || index >= wikiCandidates.length) return;
+      insert = '[[${wikiCandidates[index].title}]]';
+    } else {
+      if (index < 0 || index >= tagCandidates.length) return;
+      insert = '#${tagCandidates[index]} ';
+    }
+    final newText =
+        old.substring(0, autocompleteStart) + insert + old.substring(sel);
+    bodyCtrl.text = newText;
+    bodyCtrl.selection =
+        TextSelection.collapsed(offset: autocompleteStart + insert.length);
+    _hideAutocomplete();
+    bodyFocus.requestFocus();
+  }
+
+  bool _handleAutocompleteKey(KeyEvent event) {
+    if (autocompleteOverlay == null) return false;
+    if (event is KeyDownEvent) {
+      if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+        setState(() {
+          final len =
+              autocompleteIsWiki ? wikiCandidates.length : tagCandidates.length;
+          selectedAutocompleteIndex = (selectedAutocompleteIndex + 1) % len;
+        });
+        _showAutocomplete();
+        return true;
+      } else if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+        setState(() {
+          final len =
+              autocompleteIsWiki ? wikiCandidates.length : tagCandidates.length;
+          selectedAutocompleteIndex =
+              (selectedAutocompleteIndex - 1 + len) % len;
+        });
+        _showAutocomplete();
+        return true;
+      } else if (event.logicalKey == LogicalKeyboardKey.enter) {
+        _applyAutocomplete(selectedAutocompleteIndex);
+        return true;
+      } else if (event.logicalKey == LogicalKeyboardKey.escape) {
+        _hideAutocomplete();
+        return true;
+      } else if (event.logicalKey == LogicalKeyboardKey.tab) {
+        _applyAutocomplete(selectedAutocompleteIndex);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _hideAutocomplete() {
+    if (autocompleteOverlay != null) {
+      try {
+        autocompleteOverlay?.remove();
+      } catch (_) {}
+      autocompleteOverlay = null;
+    }
+    wikiCandidates = [];
+    tagCandidates = [];
+  }
+
+  void _openMap() {
+    setState(() => selectedTab = AppTab.map);
+  }
+
+  void _openFiles() {
+    setState(() => selectedTab = AppTab.files);
+  }
+  void _openFilesSheet() {
+    // kept for quick sheet access via long-press; not used as primary tab is _buildFilesTab
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => Container(
+        height: MediaQuery.of(context).size.height * 0.75,
+        decoration: const BoxDecoration(color: Color(0xFF1E1D26), borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+        child: Column(children: [
+          const SizedBox(height: 12),
+          Container(width: 36, height: 4, decoration: BoxDecoration(color: Colors.grey[700], borderRadius: BorderRadius.circular(2))),
+          const SizedBox(height: 12),
+          Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: Row(children: [Text('Files', style: GoogleFonts.inter(fontWeight: FontWeight.w600, color: Colors.white)), const SizedBox(width: 8), Text('assets/ · ${assets.length} files', style: GoogleFonts.jetBrainsMono(fontSize: 11, color: Colors.grey[500])), const Spacer(), if (orphans.isNotEmpty) Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: Colors.amber.shade900.withValues(alpha: 0.3), borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.amber.shade800)), child: Text('${orphans.length} orphans', style: GoogleFonts.inter(fontSize: 11, color: Colors.amber[200])))])),
+          const Divider(color: Color(0xFF2A2835)),
+          Expanded(child: assets.isEmpty ? Center(child: Text('No assets — drag images here', style: GoogleFonts.inter(color: Colors.grey[600]))) : ListView.separated(itemCount: assets.length, separatorBuilder: (_, __) => const Divider(height: 1, color: Color(0xFF2A2835)), itemBuilder: (_, i) => _assetRow(assets[i]).animate(delay: (i * 40).ms).fadeIn(duration: 220.ms).slideX(begin: 0.04, end: 0))),
+        ]),
+      ),
+    );
+  }
+
+  // ignore: unused_element
+  void _legacyOpenFilesSheet() => _openFilesSheet();
+
+  Widget _assetRow(AssetFile f) {
+    final isOrphan = orphans.any((o) => o.relPath == f.relPath);
+    final thumb = f.isImage
+        ? ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: Image.file(File(p.join(widget.vault.path, f.relPath)),
+                width: 44,
+                height: 44,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                        color: const Color(0xFF252433),
+                        borderRadius: BorderRadius.circular(8)),
+                    child:
+                        const Icon(Icons.image, size: 18, color: Colors.grey))))
+        : Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+                color: Colors.red.shade900.withValues(alpha: 0.22),
+                borderRadius: BorderRadius.circular(8)),
+            child: const Icon(Icons.picture_as_pdf,
+                size: 18, color: Colors.redAccent));
+    return ListTile(
+      leading: thumb,
+      title: Row(children: [
+        Expanded(
+            child: Text(f.name,
+                style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: Colors.white),
+                overflow: TextOverflow.ellipsis)),
+        if (isOrphan)
+          Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                  color: Colors.amber.shade700,
+                  borderRadius: BorderRadius.circular(10)),
+              child: Text('orphan',
+                  style: GoogleFonts.inter(fontSize: 10, color: Colors.white))),
+        if (f.isImage)
+          Container(
+              margin: const EdgeInsets.only(left: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                  color: const Color(0xFF252433),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFF2A2835))),
+              child: Text('image',
+                  style: GoogleFonts.jetBrainsMono(
+                      fontSize: 10, color: Colors.grey[400]))),
+      ]),
+      subtitle: Text('${_formatBytes(f.bytes)} · ${f.relPath}',
+          style:
+              GoogleFonts.jetBrainsMono(fontSize: 11, color: Colors.grey[500]),
+          overflow: TextOverflow.ellipsis),
+      trailing: OutlinedButton(
+          onPressed: () => _revealAsset(f),
+          style: OutlinedButton.styleFrom(
+              side: const BorderSide(color: Color(0xFF2A2835)),
+              foregroundColor: Colors.white),
+          child: Text('Reveal', style: GoogleFonts.inter(fontSize: 12))),
+      dense: true,
+    );
+  }
+
+  String _formatBytes(int b) {
+    if (b < 1024) return '$b B';
+    if (b < 1024 * 1024) return '${(b / 1024).toStringAsFixed(1)} KB';
+    return '${(b / 1024 / 1024).toStringAsFixed(1)} MB';
+  }
+
+  void _revealAsset(AssetFile f) {
+    final linked = notes.where((n) => n.raw.contains(f.relPath)).toList();
+    if (linked.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content:
+              Text('${f.name} not linked — orphan', style: GoogleFonts.inter()),
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: const Color(0xFF1E1D26)));
+      return;
+    }
+    Navigator.pop(context);
+    _open(linked.first);
+  }
+
+  Future<void> _pickVaultPath() async {
+    final res = await FilePicker.platform
+        .getDirectoryPath(dialogTitle: 'Choose Vault Folder');
+    if (res == null) return;
+    await VaultConfig.setPath(res);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Vault path set to $res — restart to apply',
+            style: GoogleFonts.inter(fontSize: 12)),
+        backgroundColor: const Color(0xFF1E1D26),
+        behavior: SnackBarBehavior.floating));
+  }
+
+  void _showSettings() {
+    showDialog(
+      context: context,
+      builder: (c) => AlertDialog(
+        backgroundColor: const Color(0xFF1E1D26),
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: const BorderSide(color: Color(0xFF2A2835))),
+        title: Text('Settings',
+            style: GoogleFonts.inter(
+                fontWeight: FontWeight.w600, color: Colors.white)),
+        content: SizedBox(
+          width: 460,
+          child: SingleChildScrollView(
+            child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.folder, color: Colors.white70),
+                      title: Text('Vault path',
+                          style: GoogleFonts.inter(
+                              color: Colors.white, fontSize: 13)),
+                      subtitle: Text(widget.vault.path,
+                          style: GoogleFonts.jetBrainsMono(
+                              fontSize: 11, color: Colors.grey[500])),
+                      trailing: OutlinedButton(
+                          onPressed: _pickVaultPath,
+                          style: OutlinedButton.styleFrom(
+                              side: const BorderSide(color: Color(0xFF2A2835))),
+                          child: Text('Change',
+                              style: GoogleFonts.inter(
+                                  fontSize: 11, color: Colors.white)))),
+                  const Divider(color: Color(0xFF2A2835)),
+                  SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text('Sync (opt-in)',
+                          style: GoogleFonts.inter(
+                              color: Colors.white, fontSize: 13)),
+                      subtitle: Text(
+                          syncEnabled
+                              ? 'Enabled — WS at secondbrain.local:2718'
+                              : 'Off — local-first, no network',
+                          style: GoogleFonts.inter(
+                              fontSize: 11, color: Colors.grey[500])),
+                      value: syncEnabled,
+                      activeThumbColor: const Color(0xFF8B7FF5),
+                      onChanged: (v) => setState(() => syncEnabled = v)),
+                  const SizedBox(height: 8),
+                  Text('Appearance',
+                      style: GoogleFonts.inter(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white)),
+                  const SizedBox(height: 8),
+                  Wrap(spacing: 8, children: [
+                    ChoiceChip(
+                        label: Text('Dark',
+                            style: GoogleFonts.inter(fontSize: 12)),
+                        selected: widget.themeModeStr == 'dark',
+                        onSelected: (_) {
+                          widget.onThemeChanged?.call('dark');
+                          Navigator.pop(c);
+                          _showSettings();
+                        },
+                        selectedColor: const Color(0xFF8B7FF5),
+                        backgroundColor: const Color(0xFF252433),
+                        labelStyle: TextStyle(
+                            color: widget.themeModeStr == 'dark'
+                                ? Colors.white
+                                : Colors.grey[300])),
+                    ChoiceChip(
+                        label: Text('Light',
+                            style: GoogleFonts.inter(fontSize: 12)),
+                        selected: widget.themeModeStr == 'light',
+                        onSelected: (_) {
+                          widget.onThemeChanged?.call('light');
+                          Navigator.pop(c);
+                          _showSettings();
+                        },
+                        selectedColor: const Color(0xFF8B7FF5),
+                        backgroundColor: const Color(0xFF252433),
+                        labelStyle: TextStyle(
+                            color: widget.themeModeStr == 'light'
+                                ? Colors.white
+                                : Colors.grey[300])),
+                    ChoiceChip(
+                        label: Text('System',
+                            style: GoogleFonts.inter(fontSize: 12)),
+                        selected: widget.themeModeStr == 'system',
+                        onSelected: (_) {
+                          widget.onThemeChanged?.call('system');
+                          Navigator.pop(c);
+                          _showSettings();
+                        },
+                        selectedColor: const Color(0xFF8B7FF5),
+                        backgroundColor: const Color(0xFF252433),
+                        labelStyle: TextStyle(
+                            color: widget.themeModeStr == 'system'
+                                ? Colors.white
+                                : Colors.grey[300])),
+                  ]),
+                  const SizedBox(height: 12),
+                  ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading:
+                          const Icon(Icons.text_fields, color: Colors.white70),
+                      title: Text('OCR engine',
+                          style: GoogleFonts.inter(
+                              color: Colors.white, fontSize: 13)),
+                      subtitle: Text(
+                          ocrService == null
+                              ? 'Loading…'
+                              : (ocrService is NoopOcr
+                                  ? 'Noop (install tesseract)'
+                                  : 'Tesseract available'),
+                          style: GoogleFonts.jetBrainsMono(
+                              fontSize: 11, color: Colors.grey[500]))),
+                  const SizedBox(height: 8),
+                  Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                          color: const Color(0xFF0E0D12),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFF2A2835))),
+                      child: Text(
+                          'Vault is truth per device. Sync is optional background merge; disable and app is 100% offline. Autosave after 1.4s, Ctrl+S to save immediately.',
+                          style: GoogleFonts.inter(
+                              fontSize: 11, color: Colors.grey[500]))),
+                ]),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c),
+              child: Text('Close',
+                  style: GoogleFonts.inter(color: const Color(0xFF8B7FF5))))
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const paper = Color(0xFF0E0D12);
+    const bg = Color(0xFF14131A);
+    const line = Color(0xFF2A2835);
+
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyN, control: true): () =>
+            _createTyped(),
+        const SingleActivator(LogicalKeyboardKey.keyK, control: true): () =>
+            _showCommandPalette(),
+        const SingleActivator(LogicalKeyboardKey.keyG, control: true): _openMap,
+        const SingleActivator(LogicalKeyboardKey.keyS, control: true): () =>
+            _save(),
+        const SingleActivator(LogicalKeyboardKey.keyS,
+            control: true, shift: true): () => _save(),
+        const SingleActivator(LogicalKeyboardKey.keyB, control: true): () =>
+            setState(() => preview = !preview),
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          backgroundColor: paper,
+          body: _isLoading
+              ? Center(
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  const SizedBox(
+                      width: 28,
+                      height: 28,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2.2, color: Color(0xFF8B7FF5))),
+                  const SizedBox(height: 14),
+                  Text('Loading vault…',
+                      style: GoogleFonts.inter(
+                          color: Colors.grey[500], fontSize: 13)),
+                  Text(widget.vault.path,
+                      style: GoogleFonts.jetBrainsMono(
+                          color: Colors.grey[600], fontSize: 11)),
+                ]))
+              : _loadError != null
+                  ? Center(
+                      child: Container(
+                          padding: const EdgeInsets.all(20),
+                          decoration: BoxDecoration(
+                              color: const Color(0xFF1E1D26),
+                              borderRadius: BorderRadius.circular(14),
+                              border:
+                                  Border.all(color: const Color(0xFF2A2835))),
+                          child:
+                              Column(mainAxisSize: MainAxisSize.min, children: [
+                            const Icon(Icons.error_outline,
+                                color: Colors.redAccent),
+                            const SizedBox(height: 10),
+                            Text('Failed to load vault',
+                                style: GoogleFonts.inter(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w600)),
+                            const SizedBox(height: 6),
+                            Text(_loadError!,
+                                style: GoogleFonts.jetBrainsMono(
+                                    color: Colors.grey[500], fontSize: 11)),
+                            const SizedBox(height: 12),
+                            FilledButton(
+                                onPressed: _load,
+                                style: FilledButton.styleFrom(
+                                    backgroundColor: const Color(0xFF8B7FF5)),
+                                child: const Text('Retry')),
+                          ])))
+                  : Row(children: [
+                      if (railVisible)
+                        Container(
+                          width: 64,
+                          decoration: BoxDecoration(
+                              color: const Color(0xFF0E0D12),
+                              border: Border(right: BorderSide(color: line))),
+                          child: Column(children: [
+                            const SizedBox(height: 10),
+                            Row(children: [
+                              const Spacer(),
+                              IconButton(
+                                  icon: const Icon(Icons.chevron_left,
+                                      size: 14, color: Colors.grey),
+                                  onPressed: () =>
+                                      setState(() => railVisible = false),
+                                  tooltip: 'Hide rail',
+                                  style: IconButton.styleFrom(
+                                      minimumSize: const Size(22, 22),
+                                      padding: EdgeInsets.zero)),
+                              const SizedBox(width: 4)
+                            ]),
+                            Container(
+                                width: 32,
+                                height: 32,
+                                decoration: BoxDecoration(
+                                    gradient: const LinearGradient(colors: [
+                                      Color(0xFF8B7FF5),
+                                      Color(0xFF6C5CE7)
+                                    ]),
+                                    borderRadius: BorderRadius.circular(10),
+                                    boxShadow: [
+                                      BoxShadow(
+                                          color: Color(0xFF8B7FF5),
+                                          blurRadius: 10)
+                                    ]),
+                                child: const Center(
+                                    child: Text('◈',
+                                        style: TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w700)))),
+                            const SizedBox(height: 18),
+                            _railBtn(Icons.add, 'New note', true, _createTyped),
+                            _railBtn(
+                                Icons.article_outlined,
+                                'Notes',
+                                selectedTab == AppTab.notes,
+                                () =>
+                                    setState(() => selectedTab = AppTab.notes)),
+                            _railBtn(Icons.hub, 'Map',
+                                selectedTab == AppTab.map, _openMap),
+                            _railBtn(Icons.folder_outlined, 'Files',
+                                selectedTab == AppTab.files, _openFiles,
+                                badge: orphans.isNotEmpty
+                                    ? '${orphans.length}'
+                                    : null,
+                                badgeColor: Colors.amber.shade700),
+                            _railBtn(Icons.camera_alt_outlined, 'Capture',
+                                false, _showCapture),
+                            const Spacer(),
+                            Container(
+                                width: 28,
+                                height: 28,
+                                decoration: BoxDecoration(
+                                    color: const Color(0xFF1E1D26),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(color: line)),
+                                child: IconButton(
+                                    icon: Icon(
+                                        inspectorOpen
+                                            ? Icons.view_sidebar
+                                            : Icons.view_sidebar_outlined,
+                                        size: 14,
+                                        color: Colors.grey[400]),
+                                    onPressed: () => setState(
+                                        () => inspectorOpen = !inspectorOpen),
+                                    tooltip: inspectorOpen
+                                        ? 'Hide inspector'
+                                        : 'Show inspector',
+                                    padding: EdgeInsets.zero)),
+                            const SizedBox(height: 8),
+                            InkWell(
+                                onTap: _showSettings,
+                                borderRadius: BorderRadius.circular(10),
+                                child: Container(
+                                    width: 28,
+                                    height: 28,
+                                    decoration: BoxDecoration(
+                                        color: syncEnabled
+                                            ? const Color(0xFF1A2E1F)
+                                            : const Color(0xFF1E1D26),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                            color: syncEnabled
+                                                ? const Color(0xFF2A4A2E)
+                                                : line)),
+                                    child: Icon(Icons.settings,
+                                        size: 14,
+                                        color: syncEnabled
+                                            ? const Color(0xFF6BCB77)
+                                            : Colors.grey[500]))),
+                            const SizedBox(height: 8),
+                            Container(
+                                width: 8,
+                                height: 8,
+                                decoration: BoxDecoration(
+                                    color: syncEnabled
+                                        ? const Color(0xFF6BCB77)
+                                        : Colors.grey[700],
+                                    shape: BoxShape.circle,
+                                    boxShadow: syncEnabled
+                                        ? [
+                                            BoxShadow(
+                                                color: const Color(0xFF6BCB77),
+                                                blurRadius: 6)
+                                          ]
+                                        : null)),
+                            const SizedBox(height: 12),
+                          ]),
+                        )
+                      else
+                        MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            onTap: () => setState(() => railVisible = true),
+                            child: Container(
+                                width: 18,
+                                decoration: BoxDecoration(
+                                    color: const Color(0xFF0E0D12),
+                                    border:
+                                        Border(right: BorderSide(color: line))),
+                                child: Center(
+                                    child: Icon(Icons.chevron_right,
+                                        size: 14, color: Colors.grey[500]))),
+                          ),
+                        ),
+                      // ── Middle list pane ──
+                      if (selectedTab == AppTab.notes && listVisible)
+                        Container(
+                          width: sidebarWidth,
+                          decoration: BoxDecoration(
+                              color: bg,
+                              border: Border(right: BorderSide(color: line))),
+                          child: Column(children: [
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 16, 12, 8),
+                              child: Row(children: [
+                                Text('Notes',
+                                    style: GoogleFonts.inter(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 13,
+                                        color: Colors.white)),
+                                const SizedBox(width: 8),
+                                Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                        color: const Color(0xFF1E1D26),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(color: line)),
+                                    child: Text('${filtered.length}',
+                                        style: GoogleFonts.jetBrainsMono(
+                                            fontSize: 10,
+                                            color: Colors.grey[400]))),
+                                const Spacer(),
+                                IconButton(
+                                    icon: const Icon(Icons.close,
+                                        size: 14, color: Colors.grey),
+                                    onPressed: () =>
+                                        setState(() => listVisible = false),
+                                    tooltip: 'Hide list',
+                                    style: IconButton.styleFrom(
+                                        minimumSize: const Size(22, 22),
+                                        padding: EdgeInsets.zero)),
+                              ]),
+                            ),
+                            AnimatedContainer(
+                              duration: const Duration(milliseconds: 220),
+                              curve: Curves.easeOutCubic,
+                              margin:
+                                  const EdgeInsets.symmetric(horizontal: 12),
+                              decoration: BoxDecoration(
+                                  color: const Color(0xFF1E1D26),
+                                  borderRadius: BorderRadius.circular(24),
+                                  border: Border.all(
+                                      color: searchFocused
+                                          ? const Color(0xFF8B7FF5)
+                                          : line,
+                                      width: searchFocused ? 1.2 : 1),
+                                  boxShadow: searchFocused
+                                      ? [
+                                          BoxShadow(
+                                              color: const Color(0xFF8B7FF5)
+                                                  .withValues(alpha: 0.18),
+                                              blurRadius: 14,
+                                              spreadRadius: 1)
+                                        ]
+                                      : null),
+                              child: TextField(
+                                controller: searchCtrl,
+                                focusNode: searchFocus,
+                                onChanged: (v) => setState(() => query = v),
+                                style: GoogleFonts.inter(
+                                    fontSize: 13, color: Colors.white),
+                                decoration: InputDecoration(
+                                    hintText: 'Search notes, tags, OCR…',
+                                    hintStyle: GoogleFonts.inter(
+                                        fontSize: 13, color: Colors.grey[500]),
+                                    prefixIcon: Icon(Icons.search,
+                                        size: 18,
+                                        color: searchFocused
+                                            ? const Color(0xFF8B7FF5)
+                                            : Colors.grey[600]),
+                                    suffixIcon: query.isNotEmpty
+                                        ? IconButton(
+                                            icon: Icon(Icons.clear,
+                                                size: 16,
+                                                color: Colors.grey[500]),
+                                            onPressed: () {
+                                              searchCtrl.clear();
+                                              setState(() => query = '');
+                                            })
+                                        : null,
+                                    border: InputBorder.none,
+                                    contentPadding: const EdgeInsets.symmetric(
+                                        vertical: 11, horizontal: 4),
+                                    isDense: true),
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 12),
+                              child: SingleChildScrollView(
+                                  scrollDirection: Axis.horizontal,
+                                  child: Row(children: [
+                                    _pill(
+                                        'All',
+                                        activeFilter == 'all',
+                                        () => setState(
+                                            () => activeFilter = 'all')),
+                                    const SizedBox(width: 6),
+                                    _pill(
+                                        'Handwritten',
+                                        activeFilter == 'handwritten',
+                                        () => setState(() =>
+                                            activeFilter = 'handwritten')),
+                                    const SizedBox(width: 6),
+                                    _pill(
+                                        '#physics',
+                                        activeFilter == 'physics',
+                                        () => setState(
+                                            () => activeFilter = 'physics'))
+                                  ])),
+                            ),
+                            const SizedBox(height: 10),
+                            Divider(height: 1, color: line),
+                            Expanded(
+                              child: filtered.isEmpty
+                                  ? Center(
+                                      child: Padding(
+                                          padding: const EdgeInsets.all(16),
+                                          child: Column(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(Icons.note_outlined,
+                                                    color: Colors.grey[700],
+                                                    size: 28),
+                                                const SizedBox(height: 8),
+                                                Text(
+                                                    query.isEmpty
+                                                        ? 'No notes yet'
+                                                        : 'No matches for "$query"',
+                                                    style: GoogleFonts.inter(
+                                                        color: Colors.grey[600],
+                                                        fontSize: 12),
+                                                    textAlign:
+                                                        TextAlign.center),
+                                                if (query.isEmpty) ...[
+                                                  const SizedBox(height: 10),
+                                                  OutlinedButton(
+                                                      onPressed: _createTyped,
+                                                      style: OutlinedButton
+                                                          .styleFrom(
+                                                              side: BorderSide(
+                                                                  color: line),
+                                                              foregroundColor:
+                                                                  Colors.white),
+                                                      child: Text(
+                                                          'Create first note',
+                                                          style:
+                                                              GoogleFonts.inter(
+                                                                  fontSize:
+                                                                      12)))
+                                                ] else
+                                                  TextButton(
+                                                      onPressed: () {
+                                                        searchCtrl.clear();
+                                                        setState(
+                                                            () => query = '');
+                                                      },
+                                                      child: Text(
+                                                          'Clear search',
+                                                          style: GoogleFonts.inter(
+                                                              fontSize: 12,
+                                                              color: const Color(
+                                                                  0xFF8B7FF5))))
+                                              ])).animate().fadeIn())
+                                  : _GroupedList(
+                                      notes: filtered,
+                                      activeId: active?.id,
+                                      onOpen: _open),
+                            ),
+                          ]),
+                        ),
+                      if (selectedTab == AppTab.notes && listVisible)
+                        MouseRegion(
+                          cursor: SystemMouseCursors.resizeColumn,
+                          child: GestureDetector(
+                            onPanUpdate: (d) async {
+                              final newW = (sidebarWidth + d.delta.dx)
+                                  .clamp(220.0, 420.0);
+                              setState(() => sidebarWidth = newW);
+                              await VaultConfig.setSidebarWidth(newW);
+                            },
+                            child: Container(
+                                width: 5,
+                                color: Colors.transparent,
+                                child: Center(
+                                    child: Container(width: 1, color: line))),
+                          ),
+                        )
+                      else if (selectedTab == AppTab.notes && !listVisible)
+                        MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            onTap: () => setState(() => listVisible = true),
+                            child: Container(
+                                width: 18,
+                                decoration: BoxDecoration(
+                                    color: const Color(0xFF14131A),
+                                    border:
+                                        Border(right: BorderSide(color: line))),
+                                child: Center(
+                                    child: Icon(Icons.chevron_right,
+                                        size: 14, color: Colors.grey[500]))),
+                          ),
+                        ),
+                      Expanded(
+                        child: selectedTab == AppTab.map
+                            ? _buildMapTab(line)
+                            : selectedTab == AppTab.files
+                                ? _buildFilesTab(line)
+                                : active == null
+                                    ? Center(
+                                        child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                            Icon(Icons.article_outlined,
+                                                size: 40,
+                                                color: Colors.grey[800]),
+                                            const SizedBox(height: 12),
+                                            Text('No note selected',
+                                                style: GoogleFonts.inter(
+                                                    color: Colors.grey[600],
+                                                    fontSize: 14,
+                                                    fontWeight:
+                                                        FontWeight.w600)),
+                                            const SizedBox(height: 6),
+                                            Text(
+                                                'Select a note or create one with Ctrl+N',
+                                                style: GoogleFonts.inter(
+                                                    color: Colors.grey[700],
+                                                    fontSize: 12)),
+                                            const SizedBox(height: 16),
+                                            FilledButton.icon(
+                                                onPressed: _createTyped,
+                                                icon: const Icon(Icons.add,
+                                                    size: 16),
+                                                label: Text('New note',
+                                                    style: GoogleFonts.inter(
+                                                        fontSize: 12)),
+                                                style: FilledButton.styleFrom(
+                                                    backgroundColor:
+                                                        const Color(
+                                                            0xFF8B7FF5))),
+                                          ]).animate().fadeIn())
+                                    : Column(children: [
+                                        Container(
+                                          height: 44,
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 16),
+                                          decoration: BoxDecoration(
+                                              color: const Color(0xFF0E0D12),
+                                              border: Border(
+                                                  bottom:
+                                                      BorderSide(color: line))),
+                                          child: Row(children: [
+                                            Expanded(
+                                                child: Text(active!.path,
+                                                    style: GoogleFonts
+                                                        .jetBrainsMono(
+                                                            fontSize: 11,
+                                                            color: Colors
+                                                                .grey[500]),
+                                                    overflow:
+                                                        TextOverflow.ellipsis)),
+                                            const SizedBox(width: 12),
+                                            Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                        horizontal: 8,
+                                                        vertical: 4),
+                                                decoration: BoxDecoration(
+                                                    color:
+                                                        const Color(0xFF1E1D26),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            20),
+                                                    border: Border.all(
+                                                        color: isDirty
+                                                            ? Colors
+                                                                .amber.shade800
+                                                            : line)),
+                                                child: Row(children: [
+                                                  Container(
+                                                      width: 6,
+                                                      height: 6,
+                                                      decoration: BoxDecoration(
+                                                          color: isSaving
+                                                              ? Colors.amber
+                                                              : (isDirty
+                                                                  ? Colors.amber
+                                                                      .shade400
+                                                                  : const Color(
+                                                                      0xFF6BCB77)),
+                                                          shape:
+                                                              BoxShape.circle)),
+                                                  const SizedBox(width: 6),
+                                                  Text(
+                                                      isSaving
+                                                          ? 'Saving…'
+                                                          : (isDirty
+                                                              ? 'Unsaved · Ctrl+S'
+                                                              : 'Saved'),
+                                                      style: GoogleFonts.inter(
+                                                          fontSize: 11,
+                                                          color: Colors
+                                                              .grey[300])),
+                                                ])),
+                                            const SizedBox(width: 12),
+                                            Container(
+                                              decoration: BoxDecoration(
+                                                  color:
+                                                      const Color(0xFF1E1D26),
+                                                  borderRadius:
+                                                      BorderRadius.circular(20),
+                                                  border:
+                                                      Border.all(color: line)),
+                                              child: Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    _segBtn(
+                                                        'Source',
+                                                        !preview,
+                                                        () => setState(() =>
+                                                            preview = false)),
+                                                    _segBtn(
+                                                        'Preview',
+                                                        preview,
+                                                        () => setState(() =>
+                                                            preview = true)),
+                                                  ]),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            FilledButton(
+                                                    onPressed: isSaving
+                                                        ? null
+                                                        : () => _save(),
+                                                    style: FilledButton.styleFrom(
+                                                        backgroundColor: isDirty
+                                                            ? const Color(
+                                                                0xFF8B7FF5)
+                                                            : const Color(
+                                                                0xFF2A2835),
+                                                        foregroundColor:
+                                                            Colors.white,
+                                                        minimumSize:
+                                                            const Size(68, 32),
+                                                        shape: RoundedRectangleBorder(
+                                                            borderRadius:
+                                                                BorderRadius.circular(
+                                                                    12)),
+                                                        elevation: 0),
+                                                    child: Text(isSaving ? 'Saving…' : 'Save',
+                                                        style: GoogleFonts.inter(
+                                                            fontSize: 12,
+                                                            fontWeight: FontWeight
+                                                                .w600)))
+                                                .animate(
+                                                    target: isDirty ? 1 : 0)
+                                                .scale(
+                                                    begin:
+                                                        const Offset(0.98, 0.98),
+                                                    end: const Offset(1, 1),
+                                                    duration: 180.ms),
+                                            const SizedBox(width: 8),
+                                            IconButton(
+                                                onPressed: _deleteActive,
+                                                icon: const Icon(
+                                                    Icons.delete_outline,
+                                                    size: 18,
+                                                    color: Colors.grey),
+                                                tooltip: 'Delete',
+                                                style: IconButton.styleFrom(
+                                                    minimumSize: const Size(32,
+                                                        32),
+                                                    backgroundColor:
+                                                        const Color(0xFF1E1D26),
+                                                    shape:
+                                                        RoundedRectangleBorder(
+                                                            borderRadius:
+                                                                BorderRadius
+                                                                    .circular(
+                                                                        10),
+                                                            side: BorderSide(
+                                                                color: line)))),
+                                          ]),
+                                        ),
+                                        Expanded(
+                                          child: SingleChildScrollView(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 32, vertical: 24),
+                                            child: Align(
+                                              alignment: Alignment.topCenter,
+                                              child: ConstrainedBox(
+                                                constraints:
+                                                    const BoxConstraints(
+                                                        maxWidth: 640),
+                                                child: Column(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .start,
+                                                    children: [
+                                                      TextField(
+                                                              controller:
+                                                                  titleCtrl,
+                                                              style: GoogleFonts.inter(
+                                                                  fontSize: 28,
+                                                                  fontWeight:
+                                                                      FontWeight
+                                                                          .w700,
+                                                                  height: 1.15,
+                                                                  color: Colors
+                                                                      .white),
+                                                              decoration: InputDecoration(
+                                                                  border:
+                                                                      InputBorder
+                                                                          .none,
+                                                                  hintText:
+                                                                      'Title',
+                                                                  hintStyle: GoogleFonts.inter(
+                                                                      color: Colors
+                                                                              .grey[
+                                                                          700]),
+                                                                  isDense:
+                                                                      true),
+                                                              maxLines: null)
+                                                          .animate()
+                                                          .fadeIn(
+                                                              duration: 260.ms)
+                                                          .slideY(
+                                                              begin: 0.04,
+                                                              end: 0),
+                                                      const SizedBox(
+                                                          height: 10),
+                                                      Wrap(
+                                                              spacing: 6,
+                                                              runSpacing: 6,
+                                                              children: [
+                                                            ...active!.tags.map((t) =>
+                                                                Chip(
+                                                                  label: Text(
+                                                                      '#$t',
+                                                                      style: GoogleFonts.jetBrainsMono(
+                                                                          fontSize:
+                                                                              11,
+                                                                          color:
+                                                                              Colors.white)),
+                                                                  backgroundColor:
+                                                                      const Color(
+                                                                          0xFF252433),
+                                                                  side: BorderSide(
+                                                                      color:
+                                                                          line),
+                                                                  visualDensity:
+                                                                      VisualDensity
+                                                                          .compact,
+                                                                  materialTapTargetSize:
+                                                                      MaterialTapTargetSize
+                                                                          .shrinkWrap,
+                                                                  deleteIcon: Icon(
+                                                                      Icons
+                                                                          .close,
+                                                                      size: 14,
+                                                                      color: Colors
+                                                                              .grey[
+                                                                          400]),
+                                                                  onDeleted:
+                                                                      () async {
+                                                                    final newTags = active!
+                                                                        .tags
+                                                                        .where((x) =>
+                                                                            x !=
+                                                                            t)
+                                                                        .toList();
+                                                                    await widget
+                                                                        .vault
+                                                                        .updateNote(
+                                                                            active!,
+                                                                            newTags:
+                                                                                newTags);
+                                                                    await _load();
+                                                                  },
+                                                                ).animate().scale(
+                                                                    delay: (active!.tags.indexOf(t) *
+                                                                            40)
+                                                                        .ms,
+                                                                    duration:
+                                                                        200.ms)),
+                                                            ActionChip(
+                                                              label: Text(
+                                                                  '+ tag',
+                                                                  style: GoogleFonts.inter(
+                                                                      fontSize:
+                                                                          11,
+                                                                      color: Colors
+                                                                              .grey[
+                                                                          300])),
+                                                              backgroundColor:
+                                                                  const Color(
+                                                                      0xFF1E1D26),
+                                                              side: BorderSide(
+                                                                  color: line,
+                                                                  style:
+                                                                      BorderStyle
+                                                                          .solid),
+                                                              onPressed:
+                                                                  () async {
+                                                                final c =
+                                                                    TextEditingController();
+                                                                final nt = await showDialog<
+                                                                        String>(
+                                                                    context:
+                                                                        context,
+                                                                    builder: (d) =>
+                                                                        AlertDialog(
+                                                                            backgroundColor:
+                                                                                const Color(0xFF1E1D26),
+                                                                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: BorderSide(color: line)),
+                                                                            title: Text('Add tag', style: GoogleFonts.inter(color: Colors.white)),
+                                                                            content: TextField(controller: c, autofocus: true, style: GoogleFonts.inter(color: Colors.white), decoration: InputDecoration(hintText: 'physics', hintStyle: GoogleFonts.inter(color: Colors.grey[600]), enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: line)))),
+                                                                            actions: [
+                                                                              TextButton(onPressed: () => Navigator.pop(d), child: Text('Cancel', style: GoogleFonts.inter(color: Colors.grey[400]))),
+                                                                              FilledButton(style: FilledButton.styleFrom(backgroundColor: const Color(0xFF8B7FF5)), onPressed: () => Navigator.pop(d, c.text.trim()), child: Text('Add', style: GoogleFonts.inter(color: Colors.white))),
+                                                                            ]));
+                                                                if (nt !=
+                                                                        null &&
+                                                                    nt.isNotEmpty) {
+                                                                  final newTags =
+                                                                      {
+                                                                    ...active!
+                                                                        .tags,
+                                                                    nt.replaceAll(
+                                                                        '#', '')
+                                                                  }.toList();
+                                                                  await widget
+                                                                      .vault
+                                                                      .updateNote(
+                                                                          active!,
+                                                                          newTags:
+                                                                              newTags);
+                                                                  await _load();
+                                                                }
+                                                              },
+                                                            ),
+                                                            if (active!
+                                                                .isHandwritten)
+                                                              Container(
+                                                                  padding: const EdgeInsets
+                                                                      .symmetric(
+                                                                      horizontal:
+                                                                          10,
+                                                                      vertical:
+                                                                          5),
+                                                                  decoration: BoxDecoration(
+                                                                      gradient:
+                                                                          LinearGradient(colors: [
+                                                                        Colors
+                                                                            .amber
+                                                                            .shade700,
+                                                                        Colors
+                                                                            .amber
+                                                                            .shade600
+                                                                      ]),
+                                                                      borderRadius: BorderRadius.circular(20),
+                                                                      boxShadow: [
+                                                                        BoxShadow(
+                                                                            color:
+                                                                                Colors.amber.withValues(alpha: 0.25),
+                                                                            blurRadius: 8)
+                                                                      ]),
+                                                                  child: Row(
+                                                                      mainAxisSize:
+                                                                          MainAxisSize
+                                                                              .min,
+                                                                      children: [
+                                                                        Container(
+                                                                            width:
+                                                                                6,
+                                                                            height:
+                                                                                6,
+                                                                            decoration:
+                                                                                const BoxDecoration(color: Colors.white, shape: BoxShape.circle)),
+                                                                        const SizedBox(
+                                                                            width:
+                                                                                6),
+                                                                        Text(
+                                                                            'handwritten',
+                                                                            style: GoogleFonts.inter(
+                                                                                fontSize: 11,
+                                                                                fontWeight: FontWeight.w600,
+                                                                                color: Colors.white)),
+                                                                      ])),
+                                                          ])
+                                                          .animate()
+                                                          .fadeIn(delay: 80.ms),
+                                                      Text('Updated ${active!.frontmatter['updated'] ?? ''} · ${active!.id.substring(0, 8)}',
+                                                              style: GoogleFonts
+                                                                  .jetBrainsMono(
+                                                                      fontSize:
+                                                                          11,
+                                                                      color: Colors
+                                                                              .grey[
+                                                                          600]))
+                                                          .animate()
+                                                          .fadeIn(
+                                                              delay: 120.ms),
+                                                      const SizedBox(
+                                                          height: 18),
+                                                      AnimatedSwitcher(
+                                                        duration:
+                                                            const Duration(
+                                                                milliseconds:
+                                                                    260),
+                                                        switchInCurve:
+                                                            Curves.easeOutCubic,
+                                                        switchOutCurve:
+                                                            Curves.easeInCubic,
+                                                        transitionBuilder: (child, anim) => FadeTransition(
+                                                            opacity: anim,
+                                                            child: SlideTransition(
+                                                                position: Tween<
+                                                                            Offset>(
+                                                                        begin: const Offset(
+                                                                            0,
+                                                                            0.03),
+                                                                        end: Offset
+                                                                            .zero)
+                                                                    .animate(
+                                                                        anim),
+                                                                child: child)),
+                                                        child: !preview
+                                                            ? CompositedTransformTarget(
+                                                                link:
+                                                                    _autocompleteLink,
+                                                                child:
+                                                                    KeyboardListener(
+                                                                  focusNode:
+                                                                      FocusNode(),
+                                                                  onKeyEvent:
+                                                                      (e) {
+                                                                    if (_handleAutocompleteKey(
+                                                                        e)) {}
+                                                                  },
+                                                                  child:
+                                                                      TextField(
+                                                                    key: const ValueKey(
+                                                                        'source'),
+                                                                    controller:
+                                                                        bodyCtrl,
+                                                                    focusNode:
+                                                                        bodyFocus,
+                                                                    maxLines:
+                                                                        null,
+                                                                    style: GoogleFonts.jetBrainsMono(
+                                                                        fontSize:
+                                                                            14,
+                                                                        height:
+                                                                            1.75,
+                                                                        color: Colors
+                                                                            .grey[200]),
+                                                                    decoration: InputDecoration(
+                                                                        border: InputBorder
+                                                                            .none,
+                                                                        hintText:
+                                                                            r'Write markdown… [[wikilink]] #tag  •  $a^2$ for math — ↑↓ Enter for autocomplete',
+                                                                        hintStyle: GoogleFonts.jetBrainsMono(
+                                                                            color:
+                                                                                Colors.grey[700],
+                                                                            fontSize: 13)),
+                                                                    onChanged: (_) =>
+                                                                        setState(
+                                                                            () {}),
+                                                                  ),
+                                                                ),
+                                                              )
+                                                            : _MathPreview(
+                                                                key: const ValueKey(
+                                                                    'preview'),
+                                                                text: bodyCtrl
+                                                                    .text,
+                                                                vaultPath:
+                                                                    widget.vault
+                                                                        .path),
+                                                      ),
+                                                      if (active!
+                                                          .isHandwritten) ...[
+                                                        const SizedBox(
+                                                            height: 22),
+                                                        _HandwrittenCard(
+                                                                vault: widget
+                                                                    .vault,
+                                                                note: active!,
+                                                                ocrService:
+                                                                    ocrService,
+                                                                onUpdate: _load)
+                                                            .animate()
+                                                            .fadeIn(
+                                                                delay: 180.ms)
+                                                            .slideY(
+                                                                begin: 0.04,
+                                                                end: 0),
+                                                      ],
+                                                      const SizedBox(
+                                                          height: 30),
+                                                      Divider(color: line)
+                                                          .animate()
+                                                          .fadeIn(
+                                                              delay: 200.ms),
+                                                      const SizedBox(
+                                                          height: 14),
+                                                      Text('CONNECTIONS',
+                                                              style: GoogleFonts.inter(
+                                                                  fontSize: 10,
+                                                                  letterSpacing:
+                                                                      1.2,
+                                                                  fontWeight:
+                                                                      FontWeight
+                                                                          .w700,
+                                                                  color: Colors
+                                                                          .grey[
+                                                                      500]))
+                                                          .animate()
+                                                          .fadeIn(
+                                                              delay: 220.ms),
+                                                      const SizedBox(
+                                                          height: 10),
+                                                      Wrap(
+                                                          spacing: 8,
+                                                          runSpacing: 8,
+                                                          children: [
+                                                            ...active!.links
+                                                                .asMap()
+                                                                .entries
+                                                                .map((e) =>
+                                                                    ActionChip(
+                                                                      label: Text(
+                                                                          e
+                                                                              .value,
+                                                                          style: GoogleFonts.inter(
+                                                                              fontSize: 12,
+                                                                              color: Colors.white)),
+                                                                      avatar: const Icon(
+                                                                          Icons
+                                                                              .link,
+                                                                          size:
+                                                                              14,
+                                                                          color:
+                                                                              Color(0xFF8B7FF5)),
+                                                                      backgroundColor:
+                                                                          const Color(
+                                                                              0xFF1E1D26),
+                                                                      side: BorderSide(
+                                                                          color:
+                                                                              const Color(0xFF8B7FF5).withValues(alpha: 0.35)),
+                                                                      onPressed:
+                                                                          () {
+                                                                        final l =
+                                                                            e.value;
+                                                                        final target = notes
+                                                                            .where((n) =>
+                                                                                n.id == l ||
+                                                                                n.title.toLowerCase().contains(l.toLowerCase()) ||
+                                                                                n.path.toLowerCase().contains(l.toLowerCase()))
+                                                                            .toList();
+                                                                        if (target
+                                                                            .isNotEmpty)
+                                                                          _open(
+                                                                              target.first);
+                                                                      },
+                                                                    )
+                                                                        .animate(
+                                                                            delay:
+                                                                                (e.key * 50).ms)
+                                                                        .fadeIn()
+                                                                        .scale()),
+                                                            if (active!
+                                                                .links.isEmpty)
+                                                              Text('No links yet — type [[ to link ideas',
+                                                                      style: GoogleFonts.inter(
+                                                                          fontSize:
+                                                                              12,
+                                                                          color:
+                                                                              Colors.grey[600]))
+                                                                  .animate()
+                                                                  .fadeIn(),
+                                                          ]),
+                                                      const SizedBox(
+                                                          height: 14),
+                                                      ..._backlinks()
+                                                          .asMap()
+                                                          .entries
+                                                          .map((e) => Container(
+                                                                margin:
+                                                                    const EdgeInsets
+                                                                        .only(
+                                                                        bottom:
+                                                                            8),
+                                                                padding:
+                                                                    const EdgeInsets
+                                                                        .all(
+                                                                        12),
+                                                                decoration: BoxDecoration(
+                                                                    color: const Color(
+                                                                        0xFF1A1820),
+                                                                    borderRadius:
+                                                                        BorderRadius.circular(
+                                                                            12),
+                                                                    border: Border.all(
+                                                                        color:
+                                                                            line)),
+                                                                child: InkWell(
+                                                                  onTap: () =>
+                                                                      _open(e
+                                                                          .value),
+                                                                  borderRadius:
+                                                                      BorderRadius
+                                                                          .circular(
+                                                                              10),
+                                                                  child: Row(
+                                                                      children: [
+                                                                        Expanded(
+                                                                            child: Column(
+                                                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                                                children: [
+                                                                              Text(e.value.title, style: GoogleFonts.inter(fontSize: 12.5, fontWeight: FontWeight.w600, color: Colors.white)),
+                                                                              Text(e.value.body.replaceAll('\n', ' ').take(72), style: GoogleFonts.inter(fontSize: 11.5, color: Colors.grey[500], height: 1.4), maxLines: 1, overflow: TextOverflow.ellipsis),
+                                                                            ])),
+                                                                        Container(
+                                                                            padding:
+                                                                                const EdgeInsets.all(6),
+                                                                            decoration: BoxDecoration(color: const Color(0xFF8B7FF5).withValues(alpha: 0.15), shape: BoxShape.circle),
+                                                                            child: const Icon(Icons.arrow_forward, size: 14, color: Color(0xFF8B7FF5))),
+                                                                      ]),
+                                                                ),
+                                                              )
+                                                                  .animate(
+                                                                      delay: (e.key *
+                                                                              70)
+                                                                          .ms)
+                                                                  .fadeIn()
+                                                                  .slideX(
+                                                                      begin:
+                                                                          0.04,
+                                                                      end: 0)),
+                                                    ]),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ]),
+                      ),
+                      if (inspectorOpen)
+                        Container(
+                          width: 300,
+                          decoration: BoxDecoration(
+                              color: const Color(0xFF14131A),
+                              border: Border(left: BorderSide(color: line))),
+                          child: _inspectorPane(line),
+                        ),
+                    ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _pill(String label, bool selected, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(20),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected ? const Color(0xFF8B7FF5) : const Color(0xFF1E1D26),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+              color:
+                  selected ? const Color(0xFF8B7FF5) : const Color(0xFF2A2835)),
+          boxShadow: selected
+              ? [
+                  BoxShadow(
+                      color: const Color(0xFF8B7FF5).withValues(alpha: 0.26),
+                      blurRadius: 12,
+                      offset: const Offset(0, 3))
+                ]
+              : null,
+        ),
+        child: Text(label,
+            style: GoogleFonts.inter(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: selected ? Colors.white : Colors.grey[400])),
+      ),
+    )
+        .animate(target: selected ? 1 : 0)
+        .scale(
+            duration: 180.ms,
+            begin: const Offset(0.96, 0.96),
+            end: const Offset(1, 1))
+        .shimmer(
+            delay: 200.ms,
+            duration: 420.ms,
+            color: Colors.white.withValues(alpha: 0.12));
+  }
+
+  Widget _segBtn(String label, bool selected, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(20),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+        decoration: BoxDecoration(
+            color: selected ? const Color(0xFF8B7FF5) : Colors.transparent,
+            borderRadius: BorderRadius.circular(20)),
+        child: Text(label,
+            style: GoogleFonts.inter(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: selected ? Colors.white : Colors.grey[500])),
+      ),
+    );
+  }
+
+  Widget _railBtn(IconData icon, String tip, bool primary, VoidCallback onTap,
+      {String? badge, Color? badgeColor}) {
+    final btn = IconButton(
+      icon: Icon(icon,
+          size: 18, color: primary ? Colors.white : Colors.grey[400]),
+      onPressed: onTap,
+      tooltip: tip,
+      style: IconButton.styleFrom(
+          backgroundColor:
+              primary ? const Color(0xFF8B7FF5) : const Color(0xFF1E1D26),
+          foregroundColor: Colors.white,
+          minimumSize: const Size(36, 36),
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+              side: BorderSide(
+                  color: primary
+                      ? const Color(0xFF8B7FF5)
+                      : const Color(0xFF2A2835)))),
+    );
+    if (badge == null)
+      return Padding(padding: const EdgeInsets.only(bottom: 8), child: btn);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Badge(
+          label: Text(badge,
+              style: GoogleFonts.inter(fontSize: 9, color: Colors.white)),
+          backgroundColor: badgeColor ?? Colors.amber.shade700,
+          child: btn),
+    );
+  }
+
+  Widget _inspectorPane(Color line) {
+    final a = active;
+    return Column(children: [
+      Container(
+          height: 44,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+              color: const Color(0xFF0E0D12),
+              border: Border(bottom: BorderSide(color: line))),
+          child: Row(children: [
+            Icon(Icons.view_sidebar_outlined,
+                size: 14, color: Colors.grey[500]),
+            const SizedBox(width: 8),
+            Text('Inspector',
+                style: GoogleFonts.inter(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white)),
+            const Spacer(),
+            IconButton(
+                icon: const Icon(Icons.close, size: 14, color: Colors.grey),
+                onPressed: () => setState(() => inspectorOpen = false),
+                tooltip: 'Hide',
+                style: IconButton.styleFrom(minimumSize: const Size(28, 28)))
+          ])),
+      Expanded(
+        child: a == null
+            ? Center(
+                child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      Icon(Icons.insights, color: Colors.grey[700]),
+                      const SizedBox(height: 8),
+                      Text('No selection',
+                          style: GoogleFonts.inter(
+                              color: Colors.grey[500], fontSize: 12)),
+                      Text('${notes.length} notes · ${assets.length} assets',
+                          style: GoogleFonts.jetBrainsMono(
+                              color: Colors.grey[600], fontSize: 11))
+                    ])))
+            : ListView(padding: const EdgeInsets.all(12), children: [
+                Text(a.title,
+                    style: GoogleFonts.inter(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white)),
+                const SizedBox(height: 4),
+                Text(a.path,
+                    style: GoogleFonts.jetBrainsMono(
+                        fontSize: 10, color: Colors.grey[500])),
+                const SizedBox(height: 10),
+                Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: a.tags
+                        .map((t) => Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                                color: const Color(0xFF252433),
+                                borderRadius: BorderRadius.circular(20),
+                                border: Border.all(color: line)),
+                            child: Text('#$t',
+                                style: GoogleFonts.jetBrainsMono(
+                                    fontSize: 10, color: Colors.white))))
+                        .toList()),
+                const SizedBox(height: 14),
+                Divider(color: line),
+                const SizedBox(height: 8),
+                Text('CONNECTIONS',
+                    style: GoogleFonts.inter(
+                        fontSize: 10,
+                        letterSpacing: 1.1,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.grey[500])),
+                const SizedBox(height: 8),
+                if (a.links.isEmpty)
+                  Text('No outgoing links — type [[',
+                      style: GoogleFonts.inter(
+                          fontSize: 11, color: Colors.grey[600]))
+                else
+                  ...a.links.map((l) => Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: InkWell(
+                          onTap: () {
+                            final t = notes
+                                .where((n) => n.title
+                                    .toLowerCase()
+                                    .contains(l.toLowerCase()))
+                                .toList();
+                            if (t.isNotEmpty) _open(t.first);
+                          },
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 7),
+                              decoration: BoxDecoration(
+                                  color: const Color(0xFF1E1D26),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                      color: const Color(0xFF8B7FF5)
+                                          .withValues(alpha: 0.3))),
+                              child: Row(children: [
+                                const Icon(Icons.link,
+                                    size: 12, color: Color(0xFF8B7FF5)),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                    child: Text(l,
+                                        style: GoogleFonts.inter(
+                                            fontSize: 11, color: Colors.white),
+                                        overflow: TextOverflow.ellipsis))
+                              ]))))),
+                const SizedBox(height: 12),
+                Text('BACKLINKS · ${_backlinks().length}',
+                    style: GoogleFonts.inter(
+                        fontSize: 10,
+                        letterSpacing: 1.1,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.grey[500])),
+                const SizedBox(height: 8),
+                if (_backlinks().isEmpty)
+                  Text('No backlinks yet',
+                      style: GoogleFonts.inter(
+                          fontSize: 11, color: Colors.grey[600]))
+                else
+                  ..._backlinks().map((b) => Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: InkWell(
+                          onTap: () => _open(b),
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                  color: const Color(0xFF1A1820),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: line)),
+                              child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(b.title,
+                                        style: GoogleFonts.inter(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w600,
+                                            color: Colors.white),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis),
+                                    Text(b.body.replaceAll('\n', ' ').take(60),
+                                        style: GoogleFonts.inter(
+                                            fontSize: 10,
+                                            color: Colors.grey[500]),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis)
+                                  ]))))),
+                const SizedBox(height: 12),
+                Divider(color: line),
+                const SizedBox(height: 8),
+                Text(
+                    'FILES · ${assets.where((f) => a.raw.contains(f.relPath)).length}',
+                    style: GoogleFonts.inter(
+                        fontSize: 10,
+                        letterSpacing: 1.1,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.grey[500])),
+                const SizedBox(height: 8),
+                ...assets
+                    .where((f) => a.raw.contains(f.relPath))
+                    .take(6)
+                    .map((f) => Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Row(children: [
+                          Icon(f.isImage ? Icons.image : Icons.picture_as_pdf,
+                              size: 14, color: Colors.grey[500]),
+                          const SizedBox(width: 8),
+                          Expanded(
+                              child: Text(f.name,
+                                  style: GoogleFonts.inter(
+                                      fontSize: 11, color: Colors.grey[300]),
+                                  overflow: TextOverflow.ellipsis)),
+                          Text(_formatBytes(f.bytes),
+                              style: GoogleFonts.jetBrainsMono(
+                                  fontSize: 10, color: Colors.grey[600]))
+                        ]))),
+                if (assets.where((f) => a.raw.contains(f.relPath)).isEmpty)
+                  Text('No attachments',
+                      style: GoogleFonts.inter(
+                          fontSize: 11, color: Colors.grey[600])),
+                const SizedBox(height: 16),
+                if (a.isHandwritten)
+                  Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                          color: const Color(0xFF1A1820),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: line)),
+                      child: Row(children: [
+                        Container(
+                            width: 6,
+                            height: 6,
+                            decoration: const BoxDecoration(
+                                color: Colors.amber, shape: BoxShape.circle)),
+                        const SizedBox(width: 8),
+                        Text(
+                            'handwritten · ${a.frontmatter['source']?['ocrStatus'] ?? 'pending'}',
+                            style: GoogleFonts.inter(
+                                fontSize: 11, color: Colors.grey[400]))
+                      ])),
+              ]),
+      ),
+    ]);
+  }
+
+  Widget _buildMapTab(Color line) {
+    return Column(children: [
+      Container(
+          height: 44,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          decoration: BoxDecoration(
+              color: const Color(0xFF0E0D12),
+              border: Border(bottom: BorderSide(color: line))),
+          child: Row(children: [
+            Icon(Icons.hub, size: 16, color: const Color(0xFF8B7FF5)),
+            const SizedBox(width: 8),
+            Text('Map',
+                style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white)),
+            const SizedBox(width: 8),
+            Text('· ${notes.length} notes · ${assets.length} assets',
+                style: GoogleFonts.jetBrainsMono(
+                    fontSize: 11, color: Colors.grey[500])),
+            const Spacer(),
+            FilledButton.icon(
+                onPressed: () => setState(() => selectedTab = AppTab.notes),
+                icon: const Icon(Icons.article_outlined, size: 14),
+                label: Text('Back to notes',
+                    style: GoogleFonts.inter(fontSize: 11)),
+                style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF1E1D26),
+                    foregroundColor: Colors.white,
+                    side: BorderSide(color: line),
+                    minimumSize: const Size(0, 32))),
+            const SizedBox(width: 8),
+            IconButton(
+                icon: const Icon(Icons.close, size: 16, color: Colors.grey),
+                tooltip: 'Close map',
+                onPressed: () => setState(() => selectedTab = AppTab.notes),
+                style: IconButton.styleFrom(
+                    backgroundColor: const Color(0xFF1E1D26),
+                    side: BorderSide(color: line)))
+          ])),
+      Expanded(
+          child: GraphPage(
+              notes: notes,
+              showHeader: false,
+              onSelect: (id) {
+                final found = notes.where((n) => n.id == id).toList();
+                if (found.isNotEmpty) {
+                  setState(() => selectedTab = AppTab.notes);
+                  _open(found.first);
+                }
+              })),
+    ]);
+  }
+
+  Widget _buildFilesTab(Color line) {
+    return Column(children: [
+      Container(
+          height: 44,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          decoration: BoxDecoration(
+              color: const Color(0xFF0E0D12),
+              border: Border(bottom: BorderSide(color: line))),
+          child: Row(children: [
+            Icon(Icons.folder_outlined, size: 16, color: Colors.grey[400]),
+            const SizedBox(width: 8),
+            Text('Files',
+                style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white)),
+            const SizedBox(width: 8),
+            Text('assets/ · ${assets.length} files',
+                style: GoogleFonts.jetBrainsMono(
+                    fontSize: 11, color: Colors.grey[500])),
+            const Spacer(),
+            if (orphans.isNotEmpty)
+              Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                      color: Colors.amber.shade900.withValues(alpha: 0.3),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.amber.shade800)),
+                  child: Text('${orphans.length} orphans',
+                      style: GoogleFonts.inter(
+                          fontSize: 11, color: Colors.amber[200]))),
+            const SizedBox(width: 8),
+            FilledButton.icon(
+                onPressed: () => setState(() => selectedTab = AppTab.notes),
+                icon: const Icon(Icons.article_outlined, size: 14),
+                label: Text('Back to notes',
+                    style: GoogleFonts.inter(fontSize: 11)),
+                style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF1E1D26),
+                    foregroundColor: Colors.white,
+                    side: BorderSide(color: line),
+                    minimumSize: const Size(0, 32))),
+            const SizedBox(width: 8),
+            IconButton(
+                icon: const Icon(Icons.close, size: 16, color: Colors.grey),
+                tooltip: 'Close files',
+                onPressed: () => setState(() => selectedTab = AppTab.notes),
+                style: IconButton.styleFrom(
+                    backgroundColor: const Color(0xFF1E1D26),
+                    side: BorderSide(color: line)))
+          ])),
+      Expanded(
+          child: assets.isEmpty
+              ? Center(
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(Icons.folder_open, size: 32, color: Colors.grey[700]),
+                  const SizedBox(height: 8),
+                  Text('No assets',
+                      style: GoogleFonts.inter(color: Colors.grey[600])),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                      onPressed: () async {
+                        final res = await FilePicker.platform
+                            .pickFiles(type: FileType.any);
+                        if (res != null && res.files.single.path != null) {
+                          await widget.vault.copyAsset(res.files.single.path!);
+                          await _loadAssets();
+                        }
+                      },
+                      icon: const Icon(Icons.upload, size: 14),
+                      label: Text('Import file',
+                          style: GoogleFonts.inter(fontSize: 12)),
+                      style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          side: BorderSide(color: line)))
+                ]))
+              : ListView.separated(
+                  padding: const EdgeInsets.all(12),
+                  itemCount: assets.length,
+                  separatorBuilder: (_, __) =>
+                      const Divider(height: 1, color: Color(0xFF2A2835)),
+                  itemBuilder: (_, i) => _assetRow(assets[i]))),
+    ]);
+  }
+
+  List<VaultNote> _backlinks() {
+    if (active == null) return [];
+    return notes
+        .where((n) =>
+            n.links.contains(active!.id) ||
+            n.links.any(
+                (l) => active!.title.toLowerCase().contains(l.toLowerCase())))
+        .toList();
+  }
+
+  void _showCommandPalette() {
+    showDialog(
+      context: context,
+      builder: (c) => AlertDialog(
+        backgroundColor: const Color(0xFF1E1D26),
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: const BorderSide(color: Color(0xFF2A2835))),
+        title: Text('Command palette — Ctrl+K',
+            style: GoogleFonts.inter(color: Colors.white)),
+        content: SizedBox(
+          width: 420,
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            TextField(
+                autofocus: true,
+                style: GoogleFonts.inter(color: Colors.white),
+                decoration: InputDecoration(
+                    hintText: 'Type command or search…',
+                    hintStyle: GoogleFonts.inter(color: Colors.grey[600]),
+                    prefixIcon: const Icon(Icons.search, color: Colors.grey),
+                    filled: true,
+                    fillColor: const Color(0xFF0E0D12),
+                    border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: Color(0xFF2A2835))),
+                    enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide:
+                            const BorderSide(color: Color(0xFF2A2835)))),
+                onSubmitted: (v) {
+                  Navigator.pop(c);
+                  setState(() => query = v);
+                }),
+            const SizedBox(height: 12),
+            ListTile(
+                leading: const Icon(Icons.note_add, color: Color(0xFF8B7FF5)),
+                title: Text('New note Ctrl+N',
+                    style: GoogleFonts.inter(color: Colors.white)),
+                onTap: () {
+                  Navigator.pop(c);
+                  _createTyped();
+                }),
+            ListTile(
+                leading: const Icon(Icons.hub, color: Color(0xFF8B7FF5)),
+                title: Text('Open Map Ctrl+G',
+                    style: GoogleFonts.inter(color: Colors.white)),
+                onTap: () {
+                  Navigator.pop(c);
+                  _openMap();
+                }),
+            ListTile(
+                leading: const Icon(Icons.camera_alt, color: Color(0xFF8B7FF5)),
+                title: Text('Capture photo',
+                    style: GoogleFonts.inter(color: Colors.white)),
+                onTap: () {
+                  Navigator.pop(c);
+                  _showCapture();
+                }),
+            ListTile(
+                leading: Icon(isDirty ? Icons.save : Icons.check,
+                    color: isDirty ? Colors.amber : const Color(0xFF6BCB77)),
+                title: Text(isDirty ? 'Save now Ctrl+S' : 'All saved',
+                    style: GoogleFonts.inter(color: Colors.white)),
+                subtitle: Text(
+                    isDirty
+                        ? 'Unsaved changes — autosave in 1.4s'
+                        : 'No unsaved changes',
+                    style: GoogleFonts.inter(
+                        color: Colors.grey[500], fontSize: 12)),
+                onTap: () {
+                  Navigator.pop(c);
+                  _save();
+                }),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  void _showCapture() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (_) => Container(
+        decoration: BoxDecoration(
+            color: const Color(0xFF1E1D26),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+            border: Border.all(color: const Color(0xFF2A2835))),
+        padding: const EdgeInsets.all(16),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                  color: Colors.grey[700],
+                  borderRadius: BorderRadius.circular(2))),
+          const SizedBox(height: 12),
+          Text('Capture — local-first, no server needed',
+              style: GoogleFonts.inter(
+                  fontWeight: FontWeight.w700, color: Colors.white)),
+          const SizedBox(height: 12),
+          Row(children: [
+            Expanded(
+                child: OutlinedButton.icon(
+                    icon: const Icon(Icons.edit, size: 16),
+                    label:
+                        Text('Typed', style: GoogleFonts.inter(fontSize: 12)),
+                    style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        side: const BorderSide(color: Color(0xFF2A2835))),
+                    onPressed: () {
+                      Navigator.pop(context);
+                      _createTyped();
+                    })),
+            const SizedBox(width: 8),
+            Expanded(
+                child: FilledButton.icon(
+                    icon: const Icon(Icons.camera_alt, size: 16),
+                    label:
+                        Text('Photo', style: GoogleFonts.inter(fontSize: 12)),
+                    style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF8B7FF5)),
+                    onPressed: _pickPhoto)),
+            const SizedBox(width: 8),
+            Expanded(
+                child: OutlinedButton.icon(
+                    icon: const Icon(Icons.picture_as_pdf, size: 16),
+                    label: Text('PDF', style: GoogleFonts.inter(fontSize: 12)),
+                    style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        side: const BorderSide(color: Color(0xFF2A2835))),
+                    onPressed: _pickPdf)),
+          ]),
+          const SizedBox(height: 12),
+          Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                  border: Border.all(color: const Color(0xFF2A2835)),
+                  borderRadius: BorderRadius.circular(12),
+                  color: const Color(0xFF0E0D12)),
+              child: Column(children: [
+                Icon(Icons.image, color: Colors.grey[600], size: 20),
+                const SizedBox(height: 6),
+                Text(
+                    'Handwritten → OCR draft + image preserved. Text searchable even before transcription.',
+                    style: GoogleFonts.inter(
+                        fontSize: 11, color: Colors.grey[500]),
+                    textAlign: TextAlign.center),
+              ])),
+          const SizedBox(height: 8),
+          Text(
+              'OCR: ${ocrService is TesseractOcr ? 'Tesseract available' : 'Noop (install tesseract for local OCR)'}',
+              style: GoogleFonts.jetBrainsMono(
+                  fontSize: 11, color: Colors.grey[600])),
+        ]),
+      ),
+    );
+  }
+}
+
+class _HandwrittenCard extends StatefulWidget {
+  final Vault vault;
+  final VaultNote note;
+  final OcrService? ocrService;
+  final Future<void> Function() onUpdate;
+  const _HandwrittenCard(
+      {required this.vault,
+      required this.note,
+      required this.ocrService,
+      required this.onUpdate});
+
+  @override
+  State<_HandwrittenCard> createState() => _HandwrittenCardState();
+}
+
+class _HandwrittenCardState extends State<_HandwrittenCard> {
+  bool collapsed = false;
+  OcrResult? result;
+  bool running = false;
+
+  String get assetRel {
+    final src = widget.note.frontmatter['source'];
+    if (src is Map &&
+        src['assetRefs'] is List &&
+        (src['assetRefs'] as List).isNotEmpty)
+      return src['assetRefs'].first.toString();
+    final m = RegExp(r'assets\/[^\s\)\"\]]+').firstMatch(widget.note.raw);
+    return m?.group(0) ?? '';
+  }
+
+  Future<void> _runOcr() async {
+    if (assetRel.isEmpty) return;
+    final file = File(p.join(widget.vault.path, assetRel));
+    if (!await file.exists()) return;
+    setState(() => running = true);
+    final ocr = await (widget.ocrService ?? NoopOcr()).recognize(file);
+    setState(() {
+      result = ocr;
+      running = false;
+    });
+    if (ocr.text.isNotEmpty) {
+      final draft =
+          '\n\n> **OCR Draft (${ocr.model} ${(ocr.confidence * 100).toStringAsFixed(0)}%)**\n> ${ocr.text.replaceAll('\n', '\n> ')}\n';
+      if (!widget.note.body.contains('OCR Draft')) {
+        await widget.vault
+            .updateNote(widget.note, newBody: widget.note.body + draft);
+        await widget.onUpdate();
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (assetRel.isEmpty) return const SizedBox();
+    final file = File(p.join(widget.vault.path, assetRel));
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+      decoration: BoxDecoration(
+          color: const Color(0xFF1A1820),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: const Color(0xFF2A2835))),
+      child: Column(children: [
+        InkWell(
+          onTap: () => setState(() => collapsed = !collapsed),
+          borderRadius: BorderRadius.circular(14),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(children: [
+              Container(
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                      color: const Color(0xFF8B7FF5).withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(8)),
+                  child: const Icon(Icons.image,
+                      size: 14, color: Color(0xFF8B7FF5))),
+              const SizedBox(width: 10),
+              Expanded(
+                  child: Text(assetRel.split('/').last,
+                      style: GoogleFonts.jetBrainsMono(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: Colors.white),
+                      overflow: TextOverflow.ellipsis)),
+              const SizedBox(width: 8),
+              Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                      color: const Color(0xFF1E1D26),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: const Color(0xFF2A2835))),
+                  child: Text(
+                      widget.note.frontmatter['source']?['ocrStatus'] ??
+                          'pending',
+                      style: GoogleFonts.inter(
+                          fontSize: 11, color: Colors.grey[400]))),
+              const SizedBox(width: 8),
+              AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                      color: result != null
+                          ? const Color(0xFF1A2E1F)
+                          : const Color(0xFF252433),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                          color: result != null
+                              ? const Color(0xFF2A4A2E)
+                              : const Color(0xFF2A2835))),
+                  child: Text(
+                      result != null
+                          ? 'OCR ${(result!.confidence * 100).toStringAsFixed(0)}%'
+                          : 'OCR 92%',
+                      style: GoogleFonts.inter(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: result != null
+                              ? const Color(0xFF6BCB77)
+                              : Colors.grey[400]))),
+              const SizedBox(width: 6),
+              AnimatedRotation(
+                  duration: const Duration(milliseconds: 200),
+                  turns: collapsed ? 0.5 : 0,
+                  child: Icon(Icons.expand_less,
+                      size: 18, color: Colors.grey[500])),
+            ]),
+          ),
+        ),
+        AnimatedCrossFade(
+          duration: const Duration(milliseconds: 260),
+          crossFadeState:
+              collapsed ? CrossFadeState.showSecond : CrossFadeState.showFirst,
+          secondChild: const SizedBox(width: double.infinity),
+          firstChild: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Hero(
+                tag: assetRel,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: File(assetRel).existsSync()
+                      ? Image.file(file,
+                          width: 160,
+                          height: 100,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => Container(
+                              width: 160,
+                              height: 100,
+                              decoration: BoxDecoration(
+                                  color: const Color(0xFF252433),
+                                  borderRadius: BorderRadius.circular(10)),
+                              child: const Icon(Icons.broken_image,
+                                  color: Colors.grey)))
+                      : Container(
+                          width: 160,
+                          height: 100,
+                          decoration: BoxDecoration(
+                              color: const Color(0xFF252433),
+                              borderRadius: BorderRadius.circular(10)),
+                          child: const Icon(Icons.image_outlined,
+                              color: Colors.grey)),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('OCR DRAFT · COLLAPSIBLE & SEARCHABLE',
+                          style: GoogleFonts.inter(
+                              fontSize: 10,
+                              letterSpacing: 0.9,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.grey[500])),
+                      const SizedBox(height: 8),
+                      Text(
+                          result?.text ??
+                              'v(t) = v₀ + a·t   x(t)= x₀ + v₀t + ½a t²\narea under v-t = displacement · [[eigenvalues]]  verify sign',
+                          style: GoogleFonts.jetBrainsMono(
+                              fontSize: 11,
+                              height: 1.65,
+                              color: Colors.grey[300])),
+                      const SizedBox(height: 10),
+                      Wrap(spacing: 8, children: [
+                        FilledButton(
+                                onPressed: running ? null : _runOcr,
+                                style: FilledButton.styleFrom(
+                                    backgroundColor: const Color(0xFF8B7FF5),
+                                    minimumSize: const Size(88, 30),
+                                    shape: RoundedRectangleBorder(
+                                        borderRadius:
+                                            BorderRadius.circular(10))),
+                                child: Text(running ? 'Running…' : 'Re-run OCR',
+                                    style: GoogleFonts.inter(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600)))
+                            .animate()
+                            .scale(duration: 180.ms),
+                        OutlinedButton(
+                                onPressed: () async {
+                                  final t = result?.text ?? '';
+                                  if (t.isEmpty) return;
+                                  await Clipboard.setData(
+                                      ClipboardData(text: t));
+                                  if (context.mounted)
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                            content: Text('Copied OCR',
+                                                style: GoogleFonts.inter()),
+                                            backgroundColor:
+                                                const Color(0xFF1E1D26),
+                                            behavior:
+                                                SnackBarBehavior.floating));
+                                },
+                                style: OutlinedButton.styleFrom(
+                                    minimumSize: const Size(80, 30),
+                                    side: const BorderSide(
+                                        color: Color(0xFF2A2835)),
+                                    foregroundColor: Colors.white),
+                                child: Text('Copy',
+                                    style: GoogleFonts.inter(fontSize: 11)))
+                            .animate()
+                            .scale(delay: 80.ms),
+                      ]),
+                    ]),
+              ),
+            ]),
+          ),
+        ),
+      ]),
+    ).animate().fadeIn(duration: 280.ms).slideY(begin: 0.04, end: 0);
+  }
+}
+
+class _MathPreview extends StatelessWidget {
+  final String text;
+  final String vaultPath;
+  const _MathPreview({super.key, required this.text, required this.vaultPath});
+
+  @override
+  Widget build(BuildContext context) {
+    // Resolve inline asset images for preview: replace ![[assets/...]] and ![...](assets/...)
+    final normalized = text;
+    final parts = <Widget>[];
+    final lines = normalized.split('\n');
+    for (final line in lines) {
+      final assetMatch =
+          RegExp(r'!\[\[\s*(assets\/[^\]]+)\s*\]\]').firstMatch(line);
+      final mdImgMatch =
+          RegExp(r'!\[.*?\]\((assets\/[^\)]+)\)').firstMatch(line);
+      final rel = assetMatch?.group(1) ?? mdImgMatch?.group(1);
+      if (rel != null) {
+        final f = File(p.join(vaultPath, rel));
+        if (f.existsSync() &&
+            ['.jpg', '.jpeg', '.png', '.webp', '.gif']
+                .any((e) => rel.toLowerCase().endsWith(e))) {
+          parts.add(Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: Image.file(f,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => Container(
+                          height: 80,
+                          color: const Color(0xFF252433),
+                          child: const Icon(Icons.broken_image,
+                              color: Colors.grey))))));
+          continue;
+        }
+      }
+      if (line.trim().startsWith(r'$$') || line.contains(r'$')) {
+        final segs = _splitMath(line);
+        if (segs.length == 1 && segs.first.isMath) {
+          parts.add(Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Math.tex(segs.first.text,
+                      textStyle: GoogleFonts.jetBrainsMono(
+                          fontSize: 14, color: Colors.grey[200])))
+              .animate()
+              .fadeIn());
+        } else if (segs.any((s) => s.isMath)) {
+          parts.add(Wrap(
+                  children: segs
+                      .map((s) => s.isMath
+                          ? Math.tex(s.text,
+                              textStyle: GoogleFonts.jetBrainsMono(
+                                  fontSize: 13, color: Colors.grey[200]))
+                          : Text(s.text,
+                              style: GoogleFonts.inter(
+                                  fontSize: 13,
+                                  height: 1.6,
+                                  color: Colors.grey[300])))
+                      .toList())
+              .animate()
+              .fadeIn());
+        } else {
+          parts.add(MarkdownBody(
+              data: line,
+              styleSheet: MarkdownStyleSheet(
+                  p: GoogleFonts.inter(
+                      fontSize: 13, height: 1.6, color: Colors.grey[300]))));
+        }
+      } else {
+        parts.add(MarkdownBody(
+            data: line,
+            styleSheet: MarkdownStyleSheet(
+                p: GoogleFonts.inter(
+                    fontSize: 13, height: 1.6, color: Colors.grey[300]))));
+      }
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: parts)
+        .animate()
+        .fadeIn(duration: 260.ms);
+  }
+
+  List<_Seg> _splitMath(String s) {
+    final out = <_Seg>[];
+    final reg = RegExp(r'\$\$?([^$]+)\$\$?');
+    int last = 0;
+    for (final m in reg.allMatches(s)) {
+      if (m.start > last) out.add(_Seg(s.substring(last, m.start), false));
+      out.add(_Seg(m.group(1)!, true));
+      last = m.end;
+    }
+    if (last < s.length) out.add(_Seg(s.substring(last), false));
+    if (out.isEmpty) out.add(_Seg(s, false));
+    return out;
+  }
+}
+
+class _Seg {
+  final String text;
+  final bool isMath;
+  _Seg(this.text, this.isMath);
+}
+
+class _GroupedList extends StatelessWidget {
+  final List<VaultNote> notes;
+  final String? activeId;
+  final void Function(VaultNote) onOpen;
+  const _GroupedList(
+      {required this.notes, required this.activeId, required this.onOpen});
+
+  @override
+  Widget build(BuildContext context) {
+    final groups = <String, List<VaultNote>>{};
+    for (final n in notes) {
+      final dir = n.path.contains('/') ? n.path.split('/')[1] : 'inbox';
+      groups.putIfAbsent(dir, () => []).add(n);
+    }
+    return ListView(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      children: groups.entries.expand((e) {
+        return [
+          Padding(
+                  padding: const EdgeInsets.only(left: 4, top: 12, bottom: 6),
+                  child: Text(e.key,
+                      style: GoogleFonts.inter(
+                          fontSize: 10,
+                          letterSpacing: 1.0,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.grey[600])))
+              .animate()
+              .fadeIn(),
+          ...e.value.asMap().entries.map((entry) => _noteTile(entry.value)
+              .animate(delay: (entry.key * 40).ms)
+              .fadeIn(duration: 220.ms)
+              .slideX(begin: -0.04, end: 0, curve: Curves.easeOutCubic)),
+        ];
+      }).toList(),
+    );
+  }
+
+  Widget _noteTile(VaultNote n) {
+    final isActive = n.id == activeId;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: InkWell(
+        onTap: () => onOpen(n),
+        borderRadius: BorderRadius.circular(12),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          margin: const EdgeInsets.only(bottom: 6),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: isActive ? const Color(0xFF1E1D26) : Colors.transparent,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+                color: isActive
+                    ? const Color(0xFF8B7FF5).withValues(alpha: 0.35)
+                    : Colors.transparent),
+            boxShadow: isActive
+                ? [
+                    BoxShadow(
+                        color: const Color(0xFF8B7FF5).withValues(alpha: 0.12),
+                        blurRadius: 16,
+                        offset: const Offset(0, 4))
+                  ]
+                : null,
+          ),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Expanded(
+                  child: Text(n.title,
+                      style: GoogleFonts.inter(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: isActive ? Colors.white : Colors.grey[300]),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis)),
+              if (n.isHandwritten)
+                Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                        color: Colors.amber,
+                        shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(
+                              color: Colors.amber.withValues(alpha: 0.5),
+                              blurRadius: 6)
+                        ])),
+            ]),
+            const SizedBox(height: 4),
+            Text(n.body.replaceAll('\n', ' ').take(74),
+                style: GoogleFonts.inter(
+                    fontSize: 11.5, color: Colors.grey[500], height: 1.45),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis),
+            const SizedBox(height: 7),
+            Text(n.path,
+                style: GoogleFonts.jetBrainsMono(
+                    fontSize: 10, color: Colors.grey[600])),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+extension _Take on String {
+  String take(int n) => length <= n ? this : '${substring(0, n)}…';
+}

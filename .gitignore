@@ -1,0 +1,19 @@
+# vault runtime
+vault/.secondbrain/
+vault/.secondbrain/db.sqlite
+vault/.secondbrain/db.sqlite-*
+
+# flutter
+app/.dart_tool/
+app/build/
+app/.flutter-plugins*
+app/.pub-cache/
+
+# rust
+server/target/
+**/*.rs.bk
+
+# prototype is served but not built
+# OS
+.DS_Store
+*.swp

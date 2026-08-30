@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Second Brain — Minimal</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/remixicon/4.2.0/remixicon.min.css">
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400&family=JetBrains+Mono:wght@400&display=swap');
+* { -webkit-font-smoothing: antialiased; }
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-thumb { background: #e7e5e4; border-radius: 999px; }
+.dark ::-webkit-scrollbar-thumb { background: #292524; }
+.wiki { color: #7c3aed; background: #f5f3ff; padding: 0 3px; border-radius: 4px; font-weight: 500; cursor: pointer; }
+.dark .wiki { color: #a78bfa; background: rgba(167,139,250,.15); }
+</style>
+<script>tailwind.config={darkMode:'class', theme:{extend:{fontFamily:{sans:['Inter','system-ui','sans-serif'], serif:['Newsreader','serif'], mono:['JetBrains Mono','monospace']}}}}</script>
+</head>
+<body class="bg-[#ede9e3] dark:bg-[#0c0a09] min-h-screen flex flex-col">
+
+<!-- demo bar -->
+<div class="h-8 bg-zinc-900 text-zinc-300 flex items-center justify-between px-3 text-xs shrink-0">
+  <div class="flex items-center gap-2">
+    <span class="text-zinc-500">Minimal prototype —</span>
+    <div class="flex bg-zinc-800 rounded-full p-0.5">
+      <button id="btnDesktop" class="px-3 py-0.5 rounded-full bg-white text-zinc-900 font-medium">Desktop</button>
+      <button id="btnMobile" class="px-3 py-0.5 rounded-full text-zinc-400">Mobile</button>
+    </div>
+    <span class="hidden md:inline text-zinc-500">no tabs · sidebar + paper</span>
+  </div>
+  <button id="toggleDark" class="w-6 h-6 rounded-full bg-zinc-800 flex items-center justify-center"><i class="ri-moon-line text-xs"></i></button>
+</div>
+
+<!-- DESKTOP WINDOW -->
+<div id="desktopRoot" class="flex-1 flex p-3 md:p-6 min-h-0">
+  <div class="flex-1 bg-white dark:bg-[#1c1917] rounded-xl shadow-[0_8px_40px_rgba(0,0,0,.12),0_1px_2px_rgba(0,0,0,.06)] border border-stone-200 dark:border-stone-800 flex min-h-0 max-w-[1280px] w-full mx-auto overflow-hidden">
+
+    <!-- Sidebar: ONE place for navigation -->
+    <aside class="w-[300px] bg-[#fafaf9] dark:bg-[#1a1816] border-r border-stone-200 dark:border-stone-800 flex flex-col shrink-0">
+      <div class="h-12 flex items-center gap-2 px-3 border-b border-stone-200 dark:border-stone-800">
+        <div class="w-6 h-6 rounded-md bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 flex items-center justify-center text-xs font-bold">◈</div>
+        <span class="text-sm font-semibold tracking-tight">Second Brain</span>
+        <button class="ml-auto w-7 h-7 bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 rounded-full flex items-center justify-center"><i class="ri-add-line"></i></button>
+      </div>
+
+      <div class="p-3">
+        <div class="flex items-center gap-2 bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-full px-3 py-2">
+          <i class="ri-search-line text-stone-400 text-sm"></i>
+          <input id="search" placeholder="Search notes, tags, OCR…" class="bg-transparent outline-none text-sm flex-1 placeholder:text-stone-400">
+        </div>
+        <div class="mt-2 flex gap-1.5">
+          <button class="filterBtn active text-xs px-2.5 py-1 rounded-full bg-zinc-900 text-white dark:bg-white dark:text-zinc-900" data-filter="all">All</button>
+          <button class="filterBtn text-xs px-2.5 py-1 rounded-full bg-white dark:bg-stone-800 border border-stone-200 dark:border-stone-700 text-stone-600 dark:text-stone-300" data-filter="handwritten">Handwritten</button>
+          <button class="filterBtn text-xs px-2.5 py-1 rounded-full bg-white dark:bg-stone-800 border border-stone-200 dark:border-stone-700 text-stone-600 dark:text-stone-300" data-filter="physics">#physics</button>
+        </div>
+      </div>
+
+      <div id="noteList" class="flex-1 overflow-y-auto px-2 pb-2 space-y-1"></div>
+
+      <div class="p-3 border-t border-stone-200 dark:border-stone-800 space-y-2">
+        <button id="openGraph" class="w-full flex items-center gap-2 text-xs font-medium text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-white">
+          <i class="ri-node-tree"></i> Map view <span class="ml-auto text-stone-400">⌘G</span>
+        </button>
+        <button id="openFiles" class="w-full flex items-center gap-2 text-xs font-medium text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-white">
+          <i class="ri-folder-line"></i> Files <span class="ml-auto text-xs bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 rounded-full">2 orphans</span>
+        </button>
+        <div class="flex items-center gap-1.5 text-[11px] text-stone-400 pt-1">
+          <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Synced · secondbrain.local
+        </div>
+      </div>
+    </aside>
+
+    <!-- Paper -->
+    <main class="flex-1 flex flex-col min-w-0 bg-white dark:bg-[#1c1917]">
+      <!-- minimal header: breadcrumb + actions -->
+      <div class="h-12 flex items-center gap-2 px-6 border-b border-stone-100 dark:border-stone-800 shrink-0">
+        <span id="crumb" class="text-xs text-stone-500 flex items-center gap-1"><i class="ri-folder-line"></i> physics / kinematics.md</span>
+        <div class="ml-auto flex items-center gap-1">
+          <span id="saveDot" class="text-xs text-stone-400 flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Saved</span>
+          <span class="w-px h-4 bg-stone-200 dark:bg-stone-800 mx-1"></span>
+          <button id="previewBtn" class="text-xs px-2.5 py-1 rounded-full border border-stone-200 dark:border-stone-700 hover:bg-stone-50 dark:hover:bg-stone-800">Preview</button>
+          <button class="w-7 h-7 hover:bg-stone-100 dark:hover:bg-stone-800 rounded-full flex items-center justify-center text-stone-500"><i class="ri-more-line"></i></button>
+        </div>
+      </div>
+
+      <div class="flex-1 overflow-y-auto">
+        <article class="max-w-[640px] mx-auto w-full px-6 md:px-8 py-8">
+          <input id="titleInput" value="Kinematics — Motion in 1D" class="w-full bg-transparent text-[26px] font-semibold tracking-tight outline-none placeholder:text-stone-300 leading-tight">
+          <div class="mt-3 flex items-center gap-2 text-xs">
+            <span class="text-stone-400">Updated just now</span>
+            <span class="w-1 h-1 rounded-full bg-stone-300"></span>
+            <span class="px-2 py-0.5 rounded-full bg-violet-50 dark:bg-violet-950/30 text-violet-700 dark:text-violet-300 border border-violet-200 dark:border-violet-800">#physics</span>
+            <span class="px-2 py-0.5 rounded-full bg-stone-100 dark:bg-stone-800 border border-stone-200 dark:border-stone-700">#kinematics</span>
+            <span class="ml-auto inline-flex items-center gap-1 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 px-2 py-0.5 rounded-full"><span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span> handwritten</span>
+          </div>
+
+          <div class="mt-6">
+            <textarea id="editor" class="w-full min-h-[260px] bg-transparent outline-none resize-none leading-7 text-[15px] text-stone-800 dark:text-stone-200 mono"></textarea>
+            <div id="preview" class="hidden font-serif text-[16px] leading-7 text-stone-800 dark:text-stone-200 prose prose-stone dark:prose-invert max-w-none"></div>
+          </div>
+
+          <!-- handwritten figure — inline, not a panel -->
+          <figure id="hwFigure" class="mt-6 border border-stone-200 dark:border-stone-800 rounded-xl overflow-hidden bg-[#fafaf9] dark:bg-stone-900">
+            <div class="flex items-center justify-between px-3 py-2 border-b border-stone-200 dark:border-stone-800 bg-white/60 dark:bg-white/[0.02]">
+              <span class="text-xs font-medium flex items-center gap-1.5"><i class="ri-image-line text-stone-400"></i> kinematics-p1.jpg <span class="font-mono text-stone-500 font-normal">· 2.1 MB</span></span>
+              <span class="text-xs bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 px-2 py-0.5 rounded-full">OCR 92%</span>
+            </div>
+            <div class="flex gap-3 p-3">
+              <img src="https://images.unsplash.com/photo-1455390582262-044cdead277a?w=320&h=220&fit=crop" class="w-[180px] h-[120px] object-cover rounded-lg border border-stone-200 dark:border-stone-700 shrink-0">
+              <div class="min-w-0">
+                <div class="text-[11px] tracking-widest font-semibold text-stone-400 uppercase">OCR draft · collapsible & searchable</div>
+                <p class="mono text-xs leading-5 mt-1 text-stone-600 dark:text-stone-400">v(t) = v₀ + a·t &nbsp; x(t)= x₀ + v₀t + ½a t²<br>area under v-t = displacement · <span class="wiki">[[eigenvalues]]</span> <span class="bg-amber-100 dark:bg-amber-900/30 px-1 rounded">verify sign</span></p>
+                <button class="mt-2 text-xs bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 px-3 py-1 rounded-full">Copy to note</button>
+              </div>
+            </div>
+          </figure>
+
+          <!-- connections — single footer section -->
+          <div class="mt-8 pt-6 border-t border-stone-200 dark:border-stone-800">
+            <div class="text-[11px] tracking-widest font-semibold text-stone-400 uppercase">Connections</div>
+            <div id="connections" class="mt-3 flex flex-wrap gap-2"></div>
+            <div id="backlinks" class="mt-4 space-y-2"></div>
+          </div>
+        </article>
+      </div>
+    </main>
+  </div>
+</div>
+
+<!-- MOBILE -->
+<div id="mobileRoot" class="hidden flex-1 justify-center p-4 min-h-0">
+  <div class="w-full max-w-[390px] h-[760px] bg-white dark:bg-zinc-900 rounded-[28px] shadow-[0_20px_60px_rgba(0,0,0,.2)] border-[8px] border-zinc-900 overflow-hidden flex flex-col">
+    <div class="h-5 bg-zinc-900 flex justify-center items-center"><div class="w-20 h-1 rounded-full bg-zinc-700"></div></div>
+    <div class="h-11 flex items-center gap-2 px-3 border-b border-stone-100 dark:border-zinc-800 shrink-0">
+      <span class="font-semibold text-sm">Second Brain</span>
+      <span class="text-xs text-stone-400">47 notes</span>
+      <i class="ri-search-line ml-auto"></i>
+      <button class="w-7 h-7 bg-zinc-900 text-white rounded-full flex items-center justify-center"><i class="ri-add-line text-sm"></i></button>
+    </div>
+    <div class="flex-1 overflow-y-auto bg-[#fafaf9] dark:bg-zinc-900 p-3 space-y-2" id="mobileList"></div>
+    <div class="border-t border-stone-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex justify-around py-2 text-stone-500">
+      <button class="flex flex-col items-center gap-0.5 text-zinc-900 dark:text-white"><i class="ri-file-text-line"></i><span class="text-[10px]">Notes</span></button>
+      <button class="flex flex-col items-center gap-0.5"><i class="ri-node-tree"></i><span class="text-[10px]">Map</span></button>
+      <button class="w-12 h-12 bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 rounded-full flex items-center justify-center -mt-5 shadow-lg"><i class="ri-camera-line text-lg"></i></button>
+      <button class="flex flex-col items-center gap-0.5"><i class="ri-folder-line"></i><span class="text-[10px]">Files</span></button>
+      <button class="flex flex-col items-center gap-0.5"><i class="ri-more-line"></i><span class="text-[10px]">More</span></button>
+    </div>
+  </div>
+</div>
+
+<!-- Overlays: Graph (sheet, not tab) + Files -->
+<div id="graphSheet" class="hidden fixed inset-0 bg-black/20 backdrop-blur-sm z-40 p-4 md:p-8 flex items-center justify-center">
+  <div class="w-full max-w-[960px] h-[70vh] bg-white dark:bg-zinc-900 rounded-2xl shadow-2xl border border-stone-200 dark:border-zinc-800 flex flex-col overflow-hidden">
+    <div class="h-11 flex items-center gap-2 px-4 border-b border-stone-200 dark:border-zinc-800">
+      <span class="font-medium text-sm">Map</span><span class="text-xs text-stone-500">drag to explore · tap node to open</span>
+      <button id="closeGraph" class="ml-auto w-8 h-8 hover:bg-stone-100 dark:hover:bg-zinc-800 rounded-full flex items-center justify-center"><i class="ri-close-line"></i></button>
+    </div>
+    <div class="flex-1 relative bg-[#fcfcf9] dark:bg-zinc-950">
+      <canvas id="graphCanvas" class="w-full h-full block"></canvas>
+      <div id="graphTip" class="absolute hidden bg-zinc-900 text-white text-xs rounded-lg px-3 py-2 pointer-events-none shadow-xl"></div>
+    </div>
+  </div>
+</div>
+
+<div id="filesSheet" class="hidden fixed inset-0 bg-black/20 backdrop-blur-sm z-40 p-4 md:p-8 flex items-center justify-center">
+  <div class="w-full max-w-[640px] max-h-[70vh] bg-white dark:bg-zinc-900 rounded-2xl shadow-2xl border border-stone-200 dark:border-zinc-800 flex flex-col overflow-hidden">
+    <div class="h-11 flex items-center gap-2 px-4 border-b border-stone-200 dark:border-zinc-800">
+      <span class="font-medium text-sm">Files</span><span class="text-xs text-stone-500">assets/ · linked to notes</span>
+      <button id="closeFiles" class="ml-auto w-8 h-8 hover:bg-stone-100 dark:hover:bg-zinc-800 rounded-full flex items-center justify-center"><i class="ri-close-line"></i></button>
+    </div>
+    <div id="fileList" class="flex-1 overflow-y-auto divide-y divide-stone-100 dark:divide-zinc-800"></div>
+  </div>
+</div>
+
+<!-- Capture sheet -->
+<div id="captureSheet" class="hidden fixed inset-0 bg-black/20 backdrop-blur-sm z-40 flex items-end md:items-center justify-center p-4">
+  <div class="w-full max-w-[480px] bg-white dark:bg-zinc-900 rounded-t-2xl md:rounded-2xl shadow-2xl border border-stone-200 dark:border-zinc-800 overflow-hidden">
+    <div class="h-1 w-10 bg-zinc-300 dark:bg-zinc-700 rounded-full mx-auto mt-3 md:hidden"></div>
+    <div class="px-5 py-4 border-b border-stone-100 dark:border-zinc-800 flex items-center justify-between"><span class="font-medium">Capture</span><button id="closeCapture" class="w-8 h-8 hover:bg-stone-100 dark:hover:bg-zinc-800 rounded-full flex items-center justify-center"><i class="ri-close-line"></i></button></div>
+    <div class="p-4 grid grid-cols-3 gap-2">
+      <button class="border border-stone-200 dark:border-zinc-700 rounded-xl p-3 text-left hover:bg-stone-50 dark:hover:bg-zinc-800"><i class="ri-quill-pen-line"></i><div class="text-xs font-medium mt-1">Typed</div></button>
+      <button class="border border-violet-200 dark:border-violet-800 bg-violet-50 dark:bg-violet-950/20 rounded-xl p-3 text-left"><i class="ri-camera-line text-violet-600"></i><div class="text-xs font-medium mt-1">Photo</div></button>
+      <button class="border border-stone-200 dark:border-zinc-700 rounded-xl p-3 text-left hover:bg-stone-50 dark:hover:bg-zinc-800"><i class="ri-file-pdf-line"></i><div class="text-xs font-medium mt-1">PDF</div></button>
+    </div>
+    <div class="mx-4 mb-4 border border-dashed border-stone-300 dark:border-zinc-600 rounded-xl p-6 text-center"><i class="ri-image-add-line text-xl text-stone-400"></i><div class="text-sm font-medium mt-1">Drop handwritten image</div><div class="text-xs text-stone-500">Auto OCR → mappable note</div></div>
+  </div>
+</div>
+
+<script>
+const notes=[
+  {id:'01J8XK7M', title:'Kinematics — Motion in 1D', path:'physics/kinematics.md', excerpt:'v(t)=v₀+at, area under v-t is displacement…', date:'Today', hw:true, color:'#7c3aed'},
+  {id:'01J8Y1', title:'Eigenvalues & Eigenvectors', path:'linear-algebra/eigenvalues.md', excerpt:'Av = λv — direction preserved…', date:'Today', hw:false, color:'#2563eb'},
+  {id:'01J8Y2', title:'Exam 2026 — Formula Sheet', path:'exam/formula-sheet.md', excerpt:'Kinematics, dynamics, energy…', date:'Yesterday', hw:false, color:'#059669'},
+  {id:'01J8Y3', title:'Lecture 03 — Free Fall (scan)', path:'physics/lecture-03.md', excerpt:'Scanned p1-3, OCR pending', date:'Yesterday', hw:true, color:'#d97706'},
+  {id:'01J8Y4', title:'Fourier Transform — intuition', path:'math/fourier.md', excerpt:'Decompose into sines…', date:'2 days ago', hw:false, color:'#2563eb'},
+  {id:'01J8Y5', title:'Lab — Pendulum', path:'physics/lab-pendulum.md', excerpt:'Period vs length, photo of setup', date:'3 days ago', hw:true, color:'#7c3aed'},
+];
+let active='01J8XK7M';
+const bodies={
+  '01J8XK7M': `Linear motion with constant acceleration.
+
+- $v(t) = v_0 + a t$
+- $x(t) = x_0 + v_0 t + \\frac12 a t^2$
+
+See also [[eigenvalues]] and [[formula-sheet]].
+
+> Graph: area under v-t = displacement. Slope = acceleration.
+
+Tags: #physics #kinematics`,
+  '01J8Y1': `Eigenvalues
+
+$A v = \\lambda v$ — $v$ keeps direction, scaled by $\\lambda$.
+
+Links [[fourier]] uses eigenbasis.`,
+  '01J8Y2': `Exam 2026 — Formula Sheet\n\nQuick ref linking [[kinematics]] and [[lecture-03]].`,
+  '01J8Y3': `Lecture 03 — Free Fall (handwritten scan)\n\n![[assets/2026/08/30/lecture-p1.jpg]]\n\nOCR pending...`,
+  '01J8Y4': `Fourier Transform\n\nDecompose into sines. Links [[eigenvalues]].`,
+  '01J8Y5': `Lab — Pendulum\n\nPeriod $T=2\\pi\\sqrt{L/g}$. Photo attached.`,
+};
+const links={ '01J8XK7M':['01J8Y1','01J8Y2'], '01J8Y2':['01J8XK7M'], '01J8Y3':['01J8XK7M'], '01J8Y4':['01J8Y1'] };
+
+function renderList(){
+  const q=(document.getElementById('search').value||'').toLowerCase();
+  const filtered=notes.filter(n=> {
+    if(q && !(n.title+n.excerpt).toLowerCase().includes(q)) return false;
+    const f=document.querySelector('.filterBtn.active')?.dataset.filter;
+    if(f==='handwritten' && !n.hw) return false;
+    if(f==='physics' && !n.title.toLowerCase().includes('kinematics') && !n.path.includes('physics') && n.id!=='01J8Y5') return false;
+    return true;
+  });
+  // group by date
+  let html=''; let lastDate='';
+  filtered.forEach(n=>{
+    if(n.date!==lastDate){ html+=`<div class="text-[11px] font-semibold tracking-widest text-stone-400 uppercase px-2 pt-3 pb-1">${n.date}</div>`; lastDate=n.date; }
+    html+=`<button data-id="${n.id}" class="noteRow w-full text-left px-3 py-2.5 rounded-lg border ${n.id===active?'bg-white dark:bg-stone-800 border-stone-200 dark:border-stone-700 shadow-sm':'border-transparent hover:bg-white dark:hover:bg-stone-800 hover:border-stone-200 dark:hover:border-stone-700'}">
+      <div class="text-[13px] font-medium leading-tight flex items-center gap-1.5">${n.title} ${n.hw?'<span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>':''}</div>
+      <div class="text-xs text-stone-500 line-clamp-2 mt-0.5">${n.excerpt}</div>
+      <div class="text-[11px] text-stone-400 mt-1">${n.path}</div>
+    </button>`;
+  });
+  document.getElementById('noteList').innerHTML=html || '<div class="text-sm text-stone-500 p-3">No notes</div>';
+  document.getElementById('mobileList').innerHTML=filtered.map(n=>`<div class="bg-white dark:bg-zinc-800 border border-stone-200 dark:border-zinc-700 rounded-xl p-3"><div class="text-sm font-medium">${n.title}</div><div class="text-xs text-stone-500 mt-1">${n.excerpt}</div></div>`).join('');
+  document.querySelectorAll('.noteRow').forEach(b=> b.addEventListener('click', ()=>{ active=b.dataset.id; load(active); renderList(); }));
+}
+function load(id){
+  const n=notes.find(x=>x.id===id); if(!n) return;
+  document.getElementById('titleInput').value=n.title;
+  document.getElementById('crumb').innerHTML=`<i class="ri-folder-line"></i> ${n.path}`;
+  document.getElementById('editor').value=bodies[id]||n.excerpt;
+  document.getElementById('hwFigure').style.display=n.hw?'block':'none';
+  // connections
+  const outs=(links[id]||[]).map(i=> notes.find(x=>x.id===i)).filter(Boolean);
+  const backs=notes.filter(x=> (links[x.id]||[]).includes(id));
+  document.getElementById('connections').innerHTML=[
+    ...outs.map(t=> `<span class="inline-flex items-center gap-1.5 bg-white dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-full px-3 py-1 text-xs"><span class="w-2 h-2 rounded-full" style="background:${t.color}"></span>${t.title}</span>`),
+    ...backs.map(t=> `<span class="inline-flex items-center gap-1 bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 rounded-full px-3 py-1 text-xs">↩ ${t.title}</span>`)
+  ].join('') || '<span class="text-xs text-stone-500">No connections yet — type [[ to link</span>';
+  document.getElementById('backlinks').innerHTML=backs.length? `<div class="text-xs font-medium text-stone-600 dark:text-stone-300">Mentioned in</div>` + backs.map(b=>`<div class="bg-[#fafaf9] dark:bg-stone-900 border border-stone-200 dark:border-stone-700 rounded-lg px-3 py-2"><div class="text-xs font-medium">${b.title}</div><div class="text-xs text-stone-500">${b.excerpt.slice(0,70)}</div></div>`).join('') : '';
+  updatePreview();
+}
+function updatePreview(){
+  const md=document.getElementById('editor').value;
+  document.getElementById('preview').innerHTML=marked.parse(md.replace(/\[\[([^\]]+)\]\]/g,'<span class="wiki">[[$1]]</span>').replace(/#(\w[\w-]*)/g,'<span class="text-violet-600">#$1</span>'));
+}
+document.getElementById('editor').addEventListener('input', ()=>{ updatePreview(); document.getElementById('saveDot').innerHTML='<span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span> Unsaved'; setTimeout(()=>document.getElementById('saveDot').innerHTML='<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Saved',700); });
+document.getElementById('previewBtn').addEventListener('click', e=>{
+  const ed=document.getElementById('editor'), pv=document.getElementById('preview');
+  const isPrev=!pv.classList.contains('hidden');
+  if(isPrev){ pv.classList.add('hidden'); ed.classList.remove('hidden'); e.target.textContent='Preview'; }
+  else { pv.classList.remove('hidden'); ed.classList.add('hidden'); e.target.textContent='Source'; updatePreview(); }
+});
+document.getElementById('search').addEventListener('input', renderList);
+document.querySelectorAll('.filterBtn').forEach(b=> b.addEventListener('click', ()=>{ document.querySelectorAll('.filterBtn').forEach(x=> x.className='filterBtn text-xs px-2.5 py-1 rounded-full bg-white dark:bg-stone-800 border border-stone-200 dark:border-stone-700 text-stone-600 dark:text-stone-300'); b.className='filterBtn active text-xs px-2.5 py-1 rounded-full bg-zinc-900 text-white dark:bg-white dark:text-zinc-900'; renderList(); }));
+
+// sheets
+const graphSheet=document.getElementById('graphSheet'), filesSheet=document.getElementById('filesSheet'), captureSheet=document.getElementById('captureSheet');
+document.getElementById('openGraph').addEventListener('click', ()=>{ graphSheet.classList.remove('hidden'); setTimeout(initGraph,50); });
+document.getElementById('closeGraph').addEventListener('click', ()=> graphSheet.classList.add('hidden'));
+graphSheet.addEventListener('click', e=>{ if(e.target===graphSheet) graphSheet.classList.add('hidden'); });
+document.getElementById('openFiles').addEventListener('click', ()=> filesSheet.classList.remove('hidden'));
+document.getElementById('closeFiles').addEventListener('click', ()=> filesSheet.classList.add('hidden'));
+filesSheet.addEventListener('click', e=>{ if(e.target===filesSheet) filesSheet.classList.add('hidden'); });
+document.querySelector('aside button.bg-zinc-900').addEventListener('click', ()=> captureSheet.classList.remove('hidden'));
+document.getElementById('closeCapture').addEventListener('click', ()=> captureSheet.classList.add('hidden'));
+captureSheet.addEventListener('click', e=>{ if(e.target===captureSheet) captureSheet.classList.add('hidden'); });
+document.addEventListener('keydown', e=>{ if(e.key==='Escape'){ graphSheet.classList.add('hidden'); filesSheet.classList.add('hidden'); captureSheet.classList.add('hidden'); } if((e.metaKey||e.ctrlKey)&& e.key.toLowerCase()==='g'){ e.preventDefault(); graphSheet.classList.remove('hidden'); setTimeout(initGraph,50);} });
+
+// files
+const files=[
+  {name:'kinematics-p1.jpg', note:'Kinematics — Motion in 1D', size:'2.1 MB', type:'image', url:'https://images.unsplash.com/photo-1455390582262-044cdead277a?w=80&h=80&fit=crop'},
+  {name:'lecture-03.pdf', note:'Lecture 03', size:'4.8 MB', type:'pdf'},
+  {name:'orphan-diagram.png', note:'— not linked', size:'0.9 MB', type:'image', url:'https://images.unsplash.com/photo-1434030216411-0b793f4b4173?w=80&h=80&fit=crop', orphan:true},
+];
+document.getElementById('fileList').innerHTML=files.map(f=>`
+  <div class="flex items-center gap-3 px-4 py-3 hover:bg-stone-50 dark:hover:bg-zinc-800 ${f.orphan?'bg-amber-50/40 dark:bg-amber-950/10':''}">
+    <div class="w-10 h-10 rounded-lg border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 overflow-hidden flex items-center justify-center shrink-0">${f.type==='image'?`<img src="${f.url}" class="w-full h-full object-cover">`:`<i class="ri-file-pdf-line text-red-500"></i>`}</div>
+    <div class="min-w-0 flex-1"><div class="text-sm font-medium truncate">${f.name} ${f.orphan?'<span class="ml-1 text-[10px] bg-amber-500 text-white px-1.5 py-0.5 rounded-full">orphan</span>':''}</div><div class="text-xs text-stone-500">${f.size} · ${f.note}</div></div>
+    <button class="text-xs px-2 py-1 rounded-full border border-stone-200 dark:border-zinc-700 hover:bg-white dark:hover:bg-zinc-700">Reveal</button>
+  </div>
+`).join('');
+
+// graph
+let gInit=false;
+function initGraph(){
+  if(gInit) return; gInit=true;
+  const canvas=document.getElementById('graphCanvas');
+  const dpr=window.devicePixelRatio||1;
+  const r=canvas.getBoundingClientRect(); canvas.width=r.width*dpr; canvas.height=r.height*dpr;
+  const ctx=canvas.getContext('2d'); ctx.scale(dpr,dpr);
+  const W=r.width, H=r.height;
+  const nodes=notes.map((n,i)=>({ ...n, x:W/2 + Math.cos(i/notes.length*Math.PI*2)*120, y:H/2 + Math.sin(i/notes.length*Math.PI*2)*120, vx:0, vy:0, r: n.id===active?14:10 }));
+  const edges=[]; Object.entries(links).forEach(([from,tos])=> tos.forEach(to=>{ const a=nodes.find(x=>x.id===from), b=nodes.find(x=>x.id===to); if(a&&b) edges.push({a,b}); }));
+  edges.push({a:nodes[0], b:nodes[3]});
+  let pan={x:0,y:0}, scale=1, drag=null, panning=false, last={x:0,y:0};
+  const tip=document.getElementById('graphTip');
+  (function frame(){
+    for(let i=0;i<nodes.length;i++) for(let j=i+1;j<nodes.length;j++){ const dx=nodes[i].x-nodes[j].x, dy=nodes[i].y-nodes[j].y, d=Math.hypot(dx,dy)||1; const f=500/(d*d); nodes[i].vx+=dx/d*f*0.06; nodes[i].vy+=dy/d*f*0.06; nodes[j].vx-=dx/d*f*0.06; nodes[j].vy-=dy/d*f*0.06; }
+    edges.forEach(e=>{ const dx=e.b.x-e.a.x, dy=e.b.y-e.a.y, d=Math.hypot(dx,dy)||1; const f=(d-100)*0.015; e.a.vx+=dx/d*f; e.a.vy+=dy/d*f; e.b.vx-=dx/d*f; e.b.vy-=dy/d*f; });
+    nodes.forEach(n=>{ if(n!==drag){ n.vx*=0.88; n.vy*=0.88; n.x+=n.vx; n.y+=n.vy; }});
+    ctx.clearRect(0,0,W,H); ctx.save(); ctx.translate(pan.x,pan.y); ctx.scale(scale,scale);
+    ctx.strokeStyle='rgba(120,113,108,.25)'; ctx.lineWidth=1; edges.forEach(e=>{ ctx.beginPath(); ctx.moveTo(e.a.x,e.a.y); ctx.lineTo(e.b.x,e.b.y); ctx.stroke(); });
+    nodes.forEach(n=>{ ctx.beginPath(); ctx.arc(n.x,n.y,n.r,0,Math.PI*2); ctx.fillStyle=n.color; ctx.fill(); if(n.id===active){ ctx.strokeStyle='#1c1917'; ctx.lineWidth=2; ctx.stroke(); } ctx.fillStyle='white'; ctx.font='600 10px Inter'; ctx.textAlign='center'; ctx.fillText(n.title.split('—')[0].trim().slice(0,10), n.x, n.y+n.r+12); });
+    ctx.restore(); requestAnimationFrame(frame);
+  })();
+  canvas.addEventListener('mousedown', e=>{ const rc=canvas.getBoundingClientRect(); const x=(e.clientX-rc.left - pan.x)/scale, y=(e.clientY-rc.top - pan.y)/scale; const h=nodes.find(n=> Math.hypot(n.x-x,n.y-y)<n.r+6); if(h) drag=h; else { panning=true; last={x:e.clientX,y:e.clientY}; }});
+  window.addEventListener('mousemove', e=>{
+    if(drag){ const rc=canvas.getBoundingClientRect(); drag.x=(e.clientX-rc.left - pan.x)/scale; drag.y=(e.clientY-rc.top - pan.y)/scale; }
+    else if(panning){ pan.x+=e.clientX-last.x; pan.y+=e.clientY-last.y; last={x:e.clientX,y:e.clientY}; }
+    const rc=canvas.getBoundingClientRect(); const x=(e.clientX-rc.left - pan.x)/scale, y=(e.clientY-rc.top - pan.y)/scale; const h=nodes.find(n=> Math.hypot(n.x-x,n.y-y)<n.r+6);
+    if(h){ tip.style.display='block'; tip.style.left=(e.clientX-rc.left+10)+'px'; tip.style.top=(e.clientY-rc.top+10)+'px'; tip.innerHTML=`<div class="font-medium">${h.title}</div><div class="opacity-70">${h.path}</div>`; } else tip.style.display='none';
+  });
+  window.addEventListener('mouseup', ()=>{ if(drag){ active=drag.id; load(active); renderList(); graphSheet.classList.add('hidden'); } drag=null; panning=false; });
+  canvas.addEventListener('wheel', e=>{ e.preventDefault(); const d=e.deltaY>0?0.93:1.07; scale=Math.min(2,Math.max(0.6, scale*d)); }, {passive:false});
+}
+
+// mode
+function setMode(m){
+  const d=document.getElementById('desktopRoot'), mo=document.getElementById('mobileRoot');
+  const bD=document.getElementById('btnDesktop'), bM=document.getElementById('btnMobile');
+  if(m==='desktop'){ d.classList.remove('hidden'); d.classList.add('flex'); mo.classList.add('hidden'); bD.className='px-3 py-0.5 rounded-full bg-white text-zinc-900 font-medium'; bM.className='px-3 py-0.5 rounded-full text-zinc-400'; }
+  else { d.classList.add('hidden'); mo.classList.remove('hidden'); mo.classList.add('flex'); bM.className='px-3 py-0.5 rounded-full bg-white text-zinc-900 font-medium'; bD.className='px-3 py-0.5 rounded-full text-zinc-400'; }
+}
+document.getElementById('btnDesktop').addEventListener('click', ()=> setMode('desktop'));
+document.getElementById('btnMobile').addEventListener('click', ()=> setMode('mobile'));
+document.getElementById('toggleDark').addEventListener('click', ()=> document.documentElement.classList.toggle('dark'));
+
+// init
+renderList(); load(active);
+</script>
+</body>
+</html>
