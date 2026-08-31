@@ -108,7 +108,28 @@ class _GraphPageState extends State<GraphPage>
         }
       }
     }
-    // no fake edges
+    // tag co-occurrence edges (shared tags)
+    final tagToNodes = <String, List<_Node>>{};
+    for (final n in filtered) {
+      final noteNode = idToNode[n.id];
+      if (noteNode == null) continue;
+      for (final t in n.tags) {
+        tagToNodes.putIfAbsent(t, () => []).add(noteNode);
+      }
+    }
+    for (final entry in tagToNodes.entries) {
+      final list = entry.value;
+      if (list.length < 2) continue;
+      for (int i = 0; i < list.length; i++) {
+        for (int j = i + 1; j < list.length; j++) {
+          final a = list[i];
+          final b = list[j];
+          if (!edges.any((e) => (e.a == a && e.b == b) || (e.a == b && e.b == a))) {
+            edges.add(_Edge(a, b));
+          }
+        }
+      }
+    }
   }
 
   List<VaultNote> _filteredNotes() {

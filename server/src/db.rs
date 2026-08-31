@@ -40,3 +40,13 @@ pub async fn insert_change(pool: &SqlitePool, _seq: i64, body: &serde_json::Valu
         .execute(pool).await?;
     Ok(())
 }
+
+pub async fn insert_history(pool: &SqlitePool, id: &str, body: &str) -> anyhow::Result<()> {
+    let seq = current_seq(pool).await.unwrap_or(0);
+    sqlx::query("INSERT INTO notes_history (id, seq, body, ts) VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))")
+        .bind(id)
+        .bind(seq)
+        .bind(body)
+        .execute(pool).await?;
+    Ok(())
+}

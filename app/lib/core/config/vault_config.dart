@@ -6,6 +6,7 @@ class VaultConfig {
   static const _kVaultPath = 'vault_path';
   static const _kSidebarWidth = 'sidebar_width';
   static const _kThemeMode = 'theme_mode'; // system|light|dark
+  static const _kGitAutoCommit = 'git_auto_commit';
 
   static String get defaultPath {
     final home = Platform.environment['HOME'];
@@ -59,9 +60,18 @@ class VaultConfig {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getString(_kThemeMode) ?? 'dark';
   }
-
   static Future<void> setThemeMode(String v) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kThemeMode, v);
+  }
+
+  static Future<bool> getGitAutoCommit() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_kGitAutoCommit) ?? true;
+  }
+
+  static Future<void> setGitAutoCommit(bool v) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kGitAutoCommit, v);
   }
 }
