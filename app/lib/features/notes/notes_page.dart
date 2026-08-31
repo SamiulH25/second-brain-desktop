@@ -12,12 +12,16 @@ import 'package:path/path.dart' as p;
 import 'package:window_manager/window_manager.dart';
 
 import '../../core/config/vault_config.dart';
+import '../../core/db/app_db.dart';
 import '../../core/vault/vault.dart';
 import '../../core/ocr/ocr.dart';
 import '../../core/ocr/ocr_queue.dart';
+import '../../core/sync/sync_service.dart';
 import '../../shared/theme.dart';
 import '../../shared/responsive.dart';
 import '../graph/graph_page.dart';
+import '../ink/handwritten_note_page.dart';
+import '../sync/pairing_page.dart';
 import 'widgets/grouped_list.dart';
 enum AppTab { notes, map, files }
 
@@ -51,6 +55,8 @@ class _NotesPageState extends ConsumerState<NotesPage> {
   final bodyFocus = FocusNode();
   OcrService? ocrService;
   OcrQueue? ocrQueue;
+  SyncService? syncService;
+  String? syncStatus;
   Map<String, String> ocrTextCache = {};
   Map<String, OcrSidecar> ocrSidecarCache = {};
   bool searchFocused = false;
@@ -78,6 +84,7 @@ class _NotesPageState extends ConsumerState<NotesPage> {
     _loadAssets();
     _initWatcher();
     _initOcr();
+    _initSync();
     titleCtrl.addListener(_onDirty);
     bodyCtrl.addListener(_onBodyChangedCombined);
     searchFocus.addListener(
@@ -137,6 +144,39 @@ class _NotesPageState extends ConsumerState<NotesPage> {
     await _refreshOcrCache();
     if (mounted) setState(() {});
   }
+  Future<void> _initSync() async {
+    try {
+      final db = AppDb();
+      syncService = SyncService(vault: widget.vault, db: db);
+      final paired = await syncService!.isPaired();
+      if (mounted) setState(() => syncEnabled = paired);
+      if (paired) {
+        syncStatus = 'Paired';
+        // opportunistic pull without blocking UI
+        // ignore: unawaited_futures
+        syncService!.pull().catchError((_) {});
+      } else {
+        syncStatus = 'Offline — sync off';
+      }
+    } catch (_) {
+      syncStatus = 'Offline';
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _openPairing() async {
+    if (syncService == null) {
+      final db = AppDb();
+      syncService = SyncService(vault: widget.vault, db: db);
+    }
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => PairingPage(sync: syncService!)));
+    final paired = await syncService!.isPaired();
+    if (mounted) setState(() {
+      syncEnabled = paired;
+      syncStatus = paired ? 'Paired' : 'Offline — sync off';
+    });
+  }
+
 
   Future<void> _refreshOcrCache() async {
     final cache = <String, String>{};
@@ -427,6 +467,24 @@ class _NotesPageState extends ConsumerState<NotesPage> {
     final created = notes.where((n) => n.path == relNote).toList();
     if (created.isNotEmpty) _open(created.first);
     if (mounted) Navigator.pop(context);
+  }
+
+  Future<void> _createHandwritten() async {
+    final res = await Navigator.push<VaultNote?>(
+      context,
+      MaterialPageRoute(builder: (_) => HandwrittenNotePage(vault: widget.vault, ocrService: ocrService, ocrQueue: ocrQueue)),
+    );
+    await _load();
+    await _loadAssets();
+    if (res != null) {
+      final found = notes.where((n) => n.id == res.id).toList();
+      if (found.isNotEmpty) _open(found.first);
+    } else if (mounted) {
+      try {
+        Navigator.pop(context);
+      } catch (_) {}
+    }
+    await _refreshOcrCache();
   }
 
   void _onBodyChanged() {
@@ -904,15 +962,53 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                           style: GoogleFonts.inter(
                               color: Colors.white, fontSize: 13)),
                       subtitle: Text(
-                          syncEnabled
-                              ? 'Enabled — WS at secondbrain.local:2718'
-                              : 'Off — local-first, no network',
+                          syncStatus ?? (syncEnabled ? 'Enabled — checking…' : 'Off — local-first, no network'),
                           style: GoogleFonts.inter(
-                              fontSize: 11, color: Colors.grey[500])),
+                              fontSize: 11, color: syncEnabled ? const Color(0xFF6BCB77) : Colors.grey[500])),
                       value: syncEnabled,
                       activeThumbColor: const Color(0xFF8B7FF5),
-                      onChanged: (v) => setState(() => syncEnabled = v)),
-                  const SizedBox(height: 8),
+                      onChanged: (v) async {
+                        if (v) {
+                          Navigator.pop(c);
+                          _openPairing();
+                        } else {
+                          await syncService?.unpair();
+                          setState(() {
+                            syncEnabled = false;
+                            syncStatus = 'Offline — sync off';
+                          });
+                        }
+                      }),
+                  const SizedBox(height: 4),
+                  Row(children: [
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.pop(c);
+                        _openPairing();
+                      },
+                      icon: const Icon(Icons.link, size: 14),
+                      label: Text(syncEnabled ? 'Manage pairing' : 'Pair home server',
+                          style: GoogleFonts.inter(fontSize: 11)),
+                      style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Color(0xFF2A2835))),
+                    ),
+                    if (syncEnabled) ...[
+                      const SizedBox(width: 8),
+                      FilledButton.icon(
+                        onPressed: () async {
+                          setState(() => syncStatus = 'Syncing…');
+                          try {
+                            await syncService?.pull();
+                            if (mounted) setState(() => syncStatus = 'Synced ✓');
+                          } catch (e) {
+                            if (mounted) setState(() => syncStatus = 'Sync failed: $e');
+                          }
+                        },
+                        icon: const Icon(Icons.sync, size: 14),
+                        label: Text('Sync now', style: GoogleFonts.inter(fontSize: 11)),
+                        style: FilledButton.styleFrom(backgroundColor: const Color(0xFF8B7FF5)),
+                      ),
+                    ],
+                  ]),
                   Text('Appearance',
                       style: GoogleFonts.inter(
                           fontSize: 12,
@@ -2629,11 +2725,8 @@ class _NotesPageState extends ConsumerState<NotesPage> {
             Expanded(
                 child: OutlinedButton.icon(
                     icon: const Icon(Icons.edit, size: 16),
-                    label:
-                        Text('Typed', style: GoogleFonts.inter(fontSize: 12)),
-                    style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.white,
-                        side: const BorderSide(color: Color(0xFF2A2835))),
+                    label: Text('Typed', style: GoogleFonts.inter(fontSize: 12)),
+                    style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Color(0xFF2A2835))),
                     onPressed: () {
                       Navigator.pop(context);
                       _createTyped();
@@ -2642,20 +2735,28 @@ class _NotesPageState extends ConsumerState<NotesPage> {
             Expanded(
                 child: FilledButton.icon(
                     icon: const Icon(Icons.camera_alt, size: 16),
-                    label:
-                        Text('Photo', style: GoogleFonts.inter(fontSize: 12)),
-                    style: FilledButton.styleFrom(
-                        backgroundColor: const Color(0xFF8B7FF5)),
+                    label: Text('Photo', style: GoogleFonts.inter(fontSize: 12)),
+                    style: FilledButton.styleFrom(backgroundColor: const Color(0xFF8B7FF5)),
                     onPressed: _pickPhoto)),
-            const SizedBox(width: 8),
+          ]),
+          const SizedBox(height: 8),
+          Row(children: [
             Expanded(
                 child: OutlinedButton.icon(
                     icon: const Icon(Icons.picture_as_pdf, size: 16),
                     label: Text('PDF', style: GoogleFonts.inter(fontSize: 12)),
-                    style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.white,
-                        side: const BorderSide(color: Color(0xFF2A2835))),
+                    style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Color(0xFF2A2835))),
                     onPressed: _pickPdf)),
+            const SizedBox(width: 8),
+            Expanded(
+                child: FilledButton.icon(
+                    icon: const Icon(Icons.draw, size: 16),
+                    label: Text('S Pen', style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700)),
+                    style: FilledButton.styleFrom(backgroundColor: const Color(0xFF1E1D26), foregroundColor: const Color(0xFFE8B84A), side: const BorderSide(color: Color(0xFFE8B84A))),
+                    onPressed: () {
+                      Navigator.pop(context);
+                      _createHandwritten();
+                    })),
           ]),
           const SizedBox(height: 12),
           Container(
@@ -3443,6 +3544,21 @@ class _HandwrittenCardState extends State<_HandwrittenCard> {
                           child: Text('Accept',
                               style: GoogleFonts.inter(
                                   fontSize: 11, fontWeight: FontWeight.w600, color: const Color(0xFF6BCB77)))),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final res = await Navigator.push<VaultNote?>(
+                          context,
+                          MaterialPageRoute(builder: (_) => HandwrittenNotePage(vault: widget.vault, ocrService: widget.ocrService, ocrQueue: widget.ocrQueue, existing: widget.note)),
+                        );
+                        await widget.onUpdate();
+                        if (res != null && context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ink saved', style: GoogleFonts.inter()), backgroundColor: const Color(0xFF1A2E1F)));
+                        }
+                      },
+                      icon: const Icon(Icons.draw, size: 14, color: Color(0xFFE8B84A)),
+                      label: Text('S Pen', style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFFE8B84A))),
+                      style: OutlinedButton.styleFrom(minimumSize: Size(88, 30), side: BorderSide(color: Color(0xFFE8B84A)), foregroundColor: Color(0xFFE8B84A)),
+                    ),
                   ]),
                 ]),
               ),

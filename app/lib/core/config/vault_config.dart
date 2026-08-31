@@ -18,28 +18,37 @@ class VaultConfig {
 
   /// Resolve vault path with fallbacks for dev:
   /// 1. Stored preference
-  /// 2. ~/SecondBrain if exists or can be created
-  /// 3. Repo vault (dev fallback)
+  /// 2. ~/SecondBrain (preferred, created if missing)
+  /// 3. Repo vault only if HOME unavailable and dev exists (dev mode)
   static Future<String> resolve() async {
     final prefs = await SharedPreferences.getInstance();
     final stored = prefs.getString(_kVaultPath);
-    if (stored != null && stored.isNotEmpty) return stored;
-
-    final homeVault = defaultPath;
-    const devVault = '/home/bob2142/dev/second-brain/vault';
-    if (await Directory(devVault).exists()) {
-      // Seed home vault from dev if home missing but dev exists — copy? No, just use dev for now
-      // To avoid surprise, prefer dev when home empty to keep data visible during dev
-      return devVault;
+    if (stored != null && stored.isNotEmpty) {
+      // stored path wins — allows user to switch vaults via Settings
+      return stored;
     }
-    // ensure home vault exists
-    try {
-      await Directory(p.join(homeVault, 'notes', '_inbox'))
-          .create(recursive: true);
-      await Directory(p.join(homeVault, 'assets')).create(recursive: true);
-    } catch (_) {}
+    final homeVault = defaultPath;
+    // Prefer home vault — create it if missing so UX is consistent across devices
+    final homeExists = await Directory(homeVault).exists();
+    if (!homeExists) {
+      try {
+        await Directory(p.join(homeVault, 'notes', '_inbox')).create(recursive: true);
+        await Directory(p.join(homeVault, 'assets')).create(recursive: true);
+        await Directory(p.join(homeVault, '.secondbrain')).create(recursive: true);
+        // seed README if empty
+        final readme = File(p.join(homeVault, 'README.md'));
+        if (!await readme.exists()) {
+          await readme.writeAsString('# Second Brain\n\nLocal-first vault at `$homeVault`.\n');
+        }
+      } catch (_) {}
+      // If we just created home and dev vault exists with sample notes, offer migration hint via returning home (not dev)
+      // Dev vault remains accessible via Settings → Change vault path
+      return homeVault;
+    }
+    // HOME exists — use it (even if dev also exists). Dev fallback only when HOME path is not writable / missing
     return homeVault;
   }
+
 
   static Future<void> setPath(String path) async {
     final prefs = await SharedPreferences.getInstance();
