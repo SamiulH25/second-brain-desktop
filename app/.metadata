@@ -15,7 +15,7 @@ migration:
     - platform: root
       create_revision: 5360c776a7a05ec4c0ba0cd50cc92ec64efca3b8
       base_revision: 5360c776a7a05ec4c0ba0cd50cc92ec64efca3b8
-    - platform: linux
+    - platform: android
       create_revision: 5360c776a7a05ec4c0ba0cd50cc92ec64efca3b8
       base_revision: 5360c776a7a05ec4c0ba0cd50cc92ec64efca3b8
 
