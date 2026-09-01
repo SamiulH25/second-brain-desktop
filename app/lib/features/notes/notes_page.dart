@@ -445,8 +445,22 @@ class _NotesPageState extends ConsumerState<NotesPage> {
     if (isDirty) await _save(silent: true);
     final title =
         'Untitled ${DateTime.now().toIso8601String().substring(0, 10)}';
-    final rel = await widget.vault
-        .createNote(title: title, body: '# $title\n\n', tags: []);
+    String? rel;
+    try {
+      rel = await widget.vault
+          .createNote(title: title, body: '# $title\n\n', tags: []);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Failed to create note: $e — vault: ${widget.vault.path}',
+              style: GoogleFonts.inter(color: Colors.white, fontSize: 12)),
+          backgroundColor: Colors.red.shade900,
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 4),
+        ));
+      }
+      return;
+    }
     try {
       vaultGit?.scheduleCommit('create $rel');
       indexer?.syncFromVault(ocrByPath: ocrTextCache);
@@ -457,7 +471,17 @@ class _NotesPageState extends ConsumerState<NotesPage> {
     } catch (_) {}
     await _load();
     final created = notes.where((n) => n.path == rel).toList();
-    if (created.isNotEmpty) _open(created.first);
+    if (created.isNotEmpty) {
+      HapticFeedback.mediumImpact();
+      _open(created.first);
+    } else if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Note created but not visible — check vault scan: $rel',
+            style: GoogleFonts.inter(color: Colors.white, fontSize: 12)),
+        backgroundColor: const Color(0xFF1E1D26),
+        behavior: SnackBarBehavior.floating,
+      ));
+    }
   }
 
   Future<void> _deleteActive() async {
