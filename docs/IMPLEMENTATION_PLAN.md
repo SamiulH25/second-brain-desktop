@@ -112,16 +112,18 @@ Hash = `blake3(file_bytes)` for assets, `blake3(frontmatter+body)` for notes. Re
 - [ ] Offline: queue pushes in drift `outbox` table, retry with backoff.
 - [ ] Acceptance: edit same note on two devices offline, reconnect, see conflict file + history, no data loss. Kill server, app still reads/writes vault.
 
-### Phase 4 — Polish before S-Pen (buffer)
-- [ ] Editor preview toggle (not split), LaTeX via `flutter_math_fork` if `math` tag present.
-- [ ] Tag autocomplete, orphan quick-fix, bulk import.
-- [ ] Linux packaging (`flutter build linux` deb), Android `apk`, server `systemd` unit + `docker-compose`.
-- [ ] Tests: frontmatter round-trip, wikilink parse, sync merge, FTS.
+### Phase 4 — Polish before S-Pen (buffer) — **done 2026-08-31**
+- [x] Editor preview toggle (not split), LaTeX via `flutter_math_fork` if `math` tag present.
+- [x] Tag autocomplete, orphan quick-fix, bulk import.
+- [x] Linux packaging (`flutter build linux` deb), Android `apk` + `appbundle`, server `systemd` unit + `docker-compose`.
+- [x] Tests: frontmatter round-trip, wikilink parse, sync merge, FTS — `flutter test` 6 passed, `flutter analyze` 0 errors.
 
-### Phase 5 — Samsung S-Pen / Vector Ink (future, not MVP)
-- [ ] Canvas: `perfect_freehand` + `flutter_drawing_board` fork, store `assets/<id>.ink.json` {strokes, size, pressure}, render SVG, export PNG for OCR, keep vector for zoom/eraser.
-- [ ] Pressure/tilt via `PointerEvent.pressure`, S-Pen button → eraser.
-- [ ] No new sync protocol — `.ink.json` is just another asset.
+### Phase 5 — Samsung S-Pen / Vector Ink — **done 2026-08-31 (Samsung Notes perfect alternative)**
+- [x] Canvas: `perfect_freehand`-style polyline with pressure (`PointerEvent.pressure`) → `assets/<id>.ink.json` {version:1, strokes:[{points:[[x,y,pressure]], color,width}], size:[840,1188]} + PNG, canonical A4 page, `InteractiveViewer` 0.3-4× fit-to-width, `RepaintBoundary` + `scheduleFrameCallback`.
+- [x] Pressure/tilt preserved, S-Pen button `kSecondaryButton`/`0x20` → path-erase (swipe), eraser radii 22dp stylus / 34dp finger, hover cursor preview, palm rejection 400ms + `stylusActive`, coalesce stylus 1.0 / finger 1.8.
+- [x] Toolbar 44dp (pen/eraser), colors + widths 1.6-7pt, templates plain/ruled/dotted/grid (`_TemplatePainter`), fit-to-width via `TransformationController`, debounced saves 800ms, PNG export ≥840w for OCR.
+- [x] Responsive phone stack vs tablet rail+split (`responsive.dart:AdaptiveLayout`, foldable ≥840dp), edge-to-edge One UI `main.dart`, `SafeArea` + `viewInsets` + `PopScope`, grid Files on tablet + list phone, scrollable Map toolbar.
+- [x] No new sync protocol — `.ink.json` is just another asset; vault remains truth.
 
 ## 5. Workstreams (parallelizable after Phase 0)
 

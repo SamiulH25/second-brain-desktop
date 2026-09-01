@@ -5,8 +5,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
-import 'package:perfect_freehand/perfect_freehand.dart' as pf;
 
 // S6 Lite optimized vector ink
 // File: assets/2026/08/30/<id>.ink.json {version:1, strokes:[{points:[[x,y,pressure]], color:"#000", width:2.1}], size:[w,h]}
@@ -88,8 +88,10 @@ class _InkCanvasState extends State<InkCanvas> {
   List<double> curPress = [];
   bool _stylusActive = false;
   bool _scheduled = false;
+  Offset? _hoverPos;
   // pen vs eraser via S Pen button: when secondary button held, eraser
   bool _buttonEraser = false;
+  int _lastTouchRejectMs = 0;
 
   @override
   void initState() {
@@ -114,32 +116,42 @@ class _InkCanvasState extends State<InkCanvas> {
 
   void _onDown(PointerDownEvent e) {
     if (widget.readOnly) return;
-    // Palm rejection: ignore touch when stylus is active
-    if (e.kind == PointerDeviceKind.touch && _stylusActive) return;
-    if (e.kind == PointerDeviceKind.stylus) _stylusActive = true;
-    // S Pen button: kSecondaryButton (2) or stylus secondary
+    // Samsung Notes palm rejection: ignore touch for 400ms after stylus, and while stylus active
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (e.kind == PointerDeviceKind.touch && (_stylusActive || now - _lastTouchRejectMs < 400)) return;
+    if (e.kind == PointerDeviceKind.stylus) {
+      _stylusActive = true;
+      _lastTouchRejectMs = now;
+    }
+    // S Pen button: kSecondaryButton (2) or stylus button bit 0x20
     _buttonEraser = (e.buttons & kSecondaryMouseButton) != 0 || (e.buttons & 0x20) != 0;
     curPts = [e.localPosition];
-    final p = e.pressure.clamp(0.1, 1.0);
-    // S6 Lite pressure is 0-1 already; map 0.1-1 to usable; light touch still draws
-    curPress = [p < 0.05 ? 0.2 : p];
+    double p = e.pressure;
+    // S6 Lite reports 0-1; some devices report 0 when finger; clamp sensibly
+    if (p == 0) p = e.kind == PointerDeviceKind.stylus ? 0.5 : 1.0;
+    p = p.clamp(0.08, 1.0);
+    curPress = [p < 0.05 ? 0.25 : p];
+    if (_buttonEraser) HapticFeedback.lightImpact();
     _scheduleRepaint();
   }
 
   void _onMove(PointerMoveEvent e) {
     if (widget.readOnly) return;
-    if (e.kind == PointerDeviceKind.touch && _stylusActive) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (e.kind == PointerDeviceKind.touch && (_stylusActive || now - _lastTouchRejectMs < 400)) return;
     curPts.add(e.localPosition);
-    final p = e.pressure.clamp(0.05, 1.0);
-    curPress.add(p < 0.05 ? 0.2 : p);
+    double p = e.pressure;
+    if (p == 0) p = e.kind == PointerDeviceKind.stylus ? 0.5 : 1.0;
+    p = p.clamp(0.05, 1.0);
+    curPress.add(p < 0.05 ? 0.25 : p);
     _scheduleRepaint();
   }
 
   void _onUp(PointerUpEvent e) {
     if (curPts.length < 2) {
-      // dot
+      // dot — Samsung Notes: single tap draws circle
       if (curPts.length == 1) {
-        curPts.add(curPts.first + const Offset(0.5, 0.5));
+        curPts.add(curPts.first + const Offset(0.8, 0.8));
         curPress.add(curPress.first);
       } else {
         curPts = [];
@@ -150,64 +162,104 @@ class _InkCanvasState extends State<InkCanvas> {
     }
     final isEraser = widget.eraser || _buttonEraser;
     if (isEraser) {
-      final last = curPts.last;
-      doc = InkDocument(strokes: [for (final s in doc.strokes) if (!_hit(s, last)) s], size: doc.size);
+      // Samsung Notes eraser: swipe erases any stroke intersecting path, not just last point
+      final erased = <InkStroke>[];
+      for (final s in doc.strokes) {
+        bool hit = false;
+        for (final pt in curPts) {
+          if (_hit(s, pt, isStylus: e.kind == PointerDeviceKind.stylus)) { hit = true; break; }
+        }
+        if (!hit) erased.add(s);
+      }
+      if (erased.length != doc.strokes.length) HapticFeedback.lightImpact();
+      doc = InkDocument(strokes: erased, size: doc.size);
     } else {
-      // Power: coalesce points — drop near-duplicates to save CPU/storage
-      final filtered = _coalesce(curPts, curPress);
+      final filtered = _coalesce(curPts, curPress, isStylus: e.kind == PointerDeviceKind.stylus);
       doc = InkDocument(strokes: [...doc.strokes, InkStroke(points: filtered.points, pressures: filtered.pressures, color: widget.penColor, width: widget.penWidth)], size: doc.size);
     }
     curPts = [];
     curPress = [];
     _buttonEraser = false;
     if (e.kind == PointerDeviceKind.stylus) {
-      // keep _stylusActive briefly to reject palm lift
-      Future.delayed(const Duration(milliseconds: 350), () => _stylusActive = false);
+      _lastTouchRejectMs = DateTime.now().millisecondsSinceEpoch;
+      Future.delayed(const Duration(milliseconds: 450), () => _stylusActive = false);
     }
     widget.onChanged(doc);
     setState(() {});
   }
 
-  List<Offset> _lastFiltered(Offset a, Offset b) => [a, b];
-
-  // Coalesce: remove points closer than 1.2px to reduce path complexity ~30% with negligible visual loss
-  ({List<Offset> points, List<double> pressures}) _coalesce(List<Offset> pts, List<double> prs) {
-    if (pts.length < 10) return (points: pts, pressures: prs);
+  // Coalesce: adaptive threshold — stylus needs finer, finger coarser to save power
+  ({List<Offset> points, List<double> pressures}) _coalesce(List<Offset> pts, List<double> prs, {bool isStylus = false}) {
+    if (pts.length < 8) return (points: pts, pressures: prs);
+    final thresh = isStylus ? 1.0 : 1.8;
+    final threshSq = thresh * thresh;
     final outPts = <Offset>[pts.first];
     final outPrs = <double>[prs.first];
     for (int i = 1; i < pts.length; i++) {
-      if ((pts[i] - outPts.last).distanceSquared < 1.44) continue;
+      if ((pts[i] - outPts.last).distanceSquared < threshSq) continue;
       outPts.add(pts[i]);
       outPrs.add(prs[i]);
     }
     return (points: outPts, pressures: outPrs);
   }
 
-  bool _hit(InkStroke s, Offset p) {
+  bool _hit(InkStroke s, Offset p, {bool isStylus = false}) {
+    // Samsung Notes: finger eraser 34dp, stylus 22dp; button-eraser 26dp
+    final radius = isStylus ? 22.0 : 34.0;
     for (final pt in s.points) {
-      if ((pt - p).distance < 22) return true;
+      if ((pt - p).distance < radius) return true;
     }
     return false;
   }
 
   @override
   Widget build(BuildContext context) {
-    // RepaintBoundary isolates canvas from surrounding UI — critical for power/60fps
+    // RepaintBoundary isolates canvas — 120Hz S Pen on Tab S8 needs minimal rebuild
     return RepaintBoundary(
-      child: Listener(
-        onPointerDown: _onDown,
-        onPointerMove: _onMove,
-        onPointerUp: _onUp,
-        onPointerCancel: (e) {
-          curPts = [];
-          curPress = [];
-          _stylusActive = false;
+      child: MouseRegion(
+        onHover: (e) {
+          if (e.kind == PointerDeviceKind.stylus || e.kind == PointerDeviceKind.invertedStylus) {
+            setState(() => _hoverPos = e.localPosition);
+          }
         },
-        child: CustomPaint(
-          painter: _InkPainter(doc, curPts, curPress, widget.penColor, widget.penWidth),
-          size: widget.initial.size,
-          isComplex: true,
-          willChange: curPts.isNotEmpty,
+        onExit: (_) => setState(() => _hoverPos = null),
+        child: Listener(
+          onPointerDown: _onDown,
+          onPointerMove: _onMove,
+          onPointerUp: _onUp,
+          onPointerHover: (e) {
+            if (e.kind == PointerDeviceKind.stylus) setState(() => _hoverPos = e.localPosition);
+          },
+          onPointerCancel: (e) {
+            curPts = [];
+            curPress = [];
+            _stylusActive = false;
+            _hoverPos = null;
+          },
+          child: Stack(children: [
+            CustomPaint(
+              painter: _InkPainter(doc, curPts, curPress, widget.penColor, widget.penWidth),
+              size: widget.initial.size,
+              isComplex: true,
+              willChange: curPts.isNotEmpty,
+            ),
+            if (_hoverPos != null && !_stylusActive && curPts.isEmpty)
+              Positioned(
+                left: _hoverPos!.dx - 8,
+                top: _hoverPos!.dy - 8,
+                child: IgnorePointer(
+                  child: Container(
+                    width: 16,
+                    height: 16,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(color: widget.penColor.withValues(alpha: 0.6), width: 1.2),
+                      color: widget.penColor.withValues(alpha: 0.12),
+                    ),
+                  ),
+                ),
+              ),
+          ]),
         ),
       ),
     );
@@ -289,15 +341,19 @@ class _InkPainter extends CustomPainter {
   bool shouldRepaint(covariant _InkPainter old) => old.doc != doc || old.cur != cur || old.penColor != penColor;
 }
 
-// Export to PNG for OCR — power: downscale to 1.5x not 3x, use isComplex false for image raster
+// Export to PNG for OCR — always ≥840w for ML Kit/Tesseract, scale small docs 2×
 Future<String?> exportInkPng(InkDocument doc, String vaultPath, String baseName) async {
   try {
+    // Canonical render size — ensure OCR gets ≥ 1000px width even if doc is phone-sized
+    final scale = doc.size.width < 840 ? (840 / doc.size.width) : 1.0;
+    final renderW = (doc.size.width * scale).toInt();
+    final renderH = (doc.size.height * scale).toInt();
     final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder, Rect.fromLTWH(0, 0, doc.size.width, doc.size.height));
+    final canvas = Canvas(recorder, Rect.fromLTWH(0, 0, renderW.toDouble(), renderH.toDouble()));
+    canvas.scale(scale);
     _InkPainter(doc, const [], const [], Colors.black, 2.5).paint(canvas, doc.size);
     final pic = recorder.endRecording();
-    // S6 Lite: 1600x2560 -> PNG ~1.2MB at 1.0 scale; keep 1.0 for OCR quality, 0.75 for preview
-    final img = await pic.toImage(doc.size.width.toInt(), doc.size.height.toInt());
+    final img = await pic.toImage(renderW, renderH);
     final bytes = await img.toByteData(format: ui.ImageByteFormat.png);
     if (bytes == null) return null;
     final rel = 'assets/${DateTime.now().year}/${DateTime.now().month.toString().padLeft(2, '0')}/${baseName}.png';

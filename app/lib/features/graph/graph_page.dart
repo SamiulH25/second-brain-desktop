@@ -61,12 +61,14 @@ class _GraphPageState extends State<GraphPage>
     }
     final rnd = Random(42);
     final filtered = _filteredNotes();
+    // Adaptive initial layout: Samsung Notes style — compact on phone
+    final isPhone = context.mounted ? MediaQuery.sizeOf(context).width < 600 : false;
     nodes = filtered.asMap().entries.map((e) {
       final n = e.value;
       final i = e.key;
       final t = filtered.length;
       final angle = t <= 1 ? 0.0 : i / t * 2 * pi;
-      final radius = (min(180, 90 + t * 4)).toDouble();
+      final radius = (min(isPhone ? 120 : 180, 90 + t * 4)).toDouble();
       final isHand = n.isHandwritten;
       final col = isHand
           ? const Color(0xFFE8B84A)
@@ -75,13 +77,18 @@ class _GraphPageState extends State<GraphPage>
               : n.tags.contains('handwritten')
                   ? const Color(0xFFE8B84A)
                   : const Color(0xFF5B9CF5);
-      final r = 10 + (n.links.length * 1.8).clamp(0, 10) + (isHand ? 1 : 0);
+      // Larger nodes on phone for finger — min 14 dp touch target
+      final baseR = isPhone ? 14 : 10;
+      final r = baseR + (n.links.length * 1.8).clamp(0, 10) + (isHand ? 1.5 : 0);
+      // Center around 200x200 on phone, 220 on tablet; adaptive to avoid off-screen
+      final cx = isPhone ? 160.0 : 220.0;
+      final cy = isPhone ? 180.0 : 220.0;
       return _Node(
         id: n.id,
         title: n.title,
         color: col,
-        x: 220 + cos(angle) * radius + rnd.nextDouble() * 14 - 7,
-        y: 220 + sin(angle) * radius + rnd.nextDouble() * 14 - 7,
+        x: cx + cos(angle) * radius + rnd.nextDouble() * 14 - 7,
+        y: cy + sin(angle) * radius + rnd.nextDouble() * 14 - 7,
         r: r.toDouble(),
         isHand: isHand,
       );
@@ -321,77 +328,81 @@ class _GraphPageState extends State<GraphPage>
                 ),
               ),
             ),
-            // top toolbar
+            // top toolbar — scrollable on phone like Samsung Notes, no overflow
             Positioned(
               top: 12,
               left: 12,
               right: 12,
-              child: Row(children: [
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                      color: const Color(0xFF1E1D26),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: const Color(0xFF2A2835))),
-                  child: Row(children: [
-                    const Icon(Icons.hub, size: 14, color: Color(0xFF8B7FF5)),
-                    const SizedBox(width: 6),
-                    Text('${nodes.length} nodes · ${edges.length} links',
-                        style: GoogleFonts.jetBrainsMono(
-                            fontSize: 11, color: Colors.grey[400])),
-                  ]),
-                ),
-                const SizedBox(width: 8),
-                _filterChip('All', filter == 'all', () => _applyFilter('all')),
-                const SizedBox(width: 6),
-                _filterChip('Handwritten', filter == 'handwritten',
-                    () => _applyFilter('handwritten')),
-                for (final tag in availableTags.take(3)) ...[
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(),
+                child: Row(children: [
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                        color: const Color(0xFF1E1D26),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFF2A2835))),
+                    child: Row(children: [
+                      const Icon(Icons.hub, size: 14, color: Color(0xFF8B7FF5)),
+                      const SizedBox(width: 6),
+                      Text('${nodes.length} nodes · ${edges.length} links',
+                          style: GoogleFonts.jetBrainsMono(
+                              fontSize: 11, color: Colors.grey[400])),
+                    ]),
+                  ),
+                  const SizedBox(width: 8),
+                  _filterChip('All', filter == 'all', () => _applyFilter('all')),
                   const SizedBox(width: 6),
-                  _filterChip('#$tag', filter == '#$tag',
-                      () => _applyFilter('#$tag')),
-                ],
-                const Spacer(),
-                Container(
-                  decoration: BoxDecoration(
-                      color: const Color(0xFF1E1D26),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: const Color(0xFF2A2835))),
-                  child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    IconButton(
-                        icon: const Icon(Icons.remove,
-                            size: 16, color: Colors.grey),
-                        onPressed: () => setState(
-                            () => scale = (scale * 0.9).clamp(0.5, 2.4)),
-                        tooltip: 'Zoom out',
-                        style: IconButton.styleFrom(
-                            minimumSize: const Size(28, 28))),
-                    Container(
-                        width: 1, height: 18, color: const Color(0xFF2A2835)),
-                    IconButton(
-                        icon:
-                            const Icon(Icons.add, size: 16, color: Colors.grey),
-                        onPressed: () => setState(
-                            () => scale = (scale * 1.1).clamp(0.5, 2.4)),
-                        tooltip: 'Zoom in',
-                        style: IconButton.styleFrom(
-                            minimumSize: const Size(28, 28))),
-                    Container(
-                        width: 1, height: 18, color: const Color(0xFF2A2835)),
-                    IconButton(
-                        icon: const Icon(Icons.center_focus_strong,
-                            size: 16, color: Colors.grey),
-                        onPressed: () => setState(() {
-                              pan = const Offset(40, 40);
-                              scale = 1.0;
-                            }),
-                        tooltip: 'Recenter',
-                        style: IconButton.styleFrom(
-                            minimumSize: const Size(28, 28))),
-                  ]),
-                ),
-              ]),
+                  _filterChip('Handwritten', filter == 'handwritten',
+                      () => _applyFilter('handwritten')),
+                  for (final tag in availableTags.take(3)) ...[
+                    const SizedBox(width: 6),
+                    _filterChip('#$tag', filter == '#$tag',
+                        () => _applyFilter('#$tag')),
+                  ],
+                  const SizedBox(width: 8),
+                  Container(
+                    decoration: BoxDecoration(
+                        color: const Color(0xFF1E1D26),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFF2A2835))),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      IconButton(
+                          icon: const Icon(Icons.remove,
+                              size: 16, color: Colors.grey),
+                          onPressed: () => setState(
+                              () => scale = (scale * 0.9).clamp(0.5, 2.4)),
+                          tooltip: 'Zoom out',
+                          style: IconButton.styleFrom(
+                              minimumSize: const Size(36, 36))),
+                      Container(
+                          width: 1, height: 18, color: const Color(0xFF2A2835)),
+                      IconButton(
+                          icon:
+                              const Icon(Icons.add, size: 16, color: Colors.grey),
+                          onPressed: () => setState(
+                              () => scale = (scale * 1.1).clamp(0.5, 2.4)),
+                          tooltip: 'Zoom in',
+                          style: IconButton.styleFrom(
+                              minimumSize: const Size(36, 36))),
+                      Container(
+                          width: 1, height: 18, color: const Color(0xFF2A2835)),
+                      IconButton(
+                          icon: const Icon(Icons.center_focus_strong,
+                              size: 16, color: Colors.grey),
+                          onPressed: () => setState(() {
+                                pan = const Offset(40, 40);
+                                scale = 1.0;
+                              }),
+                          tooltip: 'Recenter',
+                          style: IconButton.styleFrom(
+                              minimumSize: const Size(36, 36))),
+                    ]),
+                  ),
+                ]),
+              ),
             ),
             if (hovered != null)
               Positioned(
@@ -517,9 +528,11 @@ class _GraphPageState extends State<GraphPage>
   }
 
   _Node? _hitTest(Offset world) {
+    // Samsung Notes touch: 28dp finger vs 12dp stylus — use larger 14dp padding
+    final pad = MediaQuery.maybeSizeOf(context) != null && MediaQuery.sizeOf(context).width < 600 ? 14.0 : 10.0;
     for (final n in nodes) {
       final d = (Offset(n.x, n.y) - world).distance;
-      if (d < n.r + 8) return n;
+      if (d < n.r + pad) return n;
     }
     return null;
   }

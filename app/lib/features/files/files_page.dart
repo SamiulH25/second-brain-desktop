@@ -72,6 +72,9 @@ class _FilesPageState extends State<FilesPage> {
   @override
   Widget build(BuildContext context) {
     final list = filtered;
+    final w = MediaQuery.sizeOf(context).width;
+    final isPhone = w < 600;
+    final isTablet = w >= 600;
     return Column(
       children: [
         Padding(
@@ -80,21 +83,27 @@ class _FilesPageState extends State<FilesPage> {
             children: [
               TextField(
                 onChanged: (v) => setState(() => query = v),
+                textInputAction: TextInputAction.search,
                 decoration: InputDecoration(
                   hintText: 'Search files…',
                   hintStyle: GoogleFonts.inter(color: Colors.grey[500], fontSize: 13),
                   prefixIcon: const Icon(Icons.search, size: 18, color: Colors.grey),
+                  suffixIcon: query.isNotEmpty
+                      ? IconButton(icon: const Icon(Icons.clear, size: 16), onPressed: () => setState(() => query = ''), tooltip: 'Clear')
+                      : null,
                   filled: true,
                   fillColor: AppColors.surface,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: AppColors.line)),
-                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: AppColors.line)),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: AppColors.line)),
+                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: AppColors.line)),
+                  focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.violet, width: 1.2)),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                 ),
                 style: GoogleFonts.inter(fontSize: 13, color: Colors.white),
               ),
               const SizedBox(height: 10),
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(),
                 child: Row(
                   children: [
                     _chip('all', 'All (${assets.length})'),
@@ -118,8 +127,8 @@ class _FilesPageState extends State<FilesPage> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(filter == 'orphans' ? Icons.check_circle_outline : Icons.folder_outlined, color: Colors.grey[700], size: 32),
-                            const SizedBox(height: 10),
+                            Icon(filter == 'orphans' ? Icons.check_circle_outline : Icons.folder_outlined, color: Colors.grey[700], size: 36),
+                            const SizedBox(height: 12),
                             Text(filter == 'orphans' ? 'No orphans — every file is linked' : 'No files yet', style: GoogleFonts.inter(color: Colors.grey[600], fontSize: 13)),
                             const SizedBox(height: 6),
                             Text(filter == 'orphans' ? 'Files appear here when not referenced by any note.' : 'Import a photo or PDF to see it here.', style: GoogleFonts.inter(color: Colors.grey[500], fontSize: 11), textAlign: TextAlign.center),
@@ -134,30 +143,47 @@ class _FilesPageState extends State<FilesPage> {
                   : RefreshIndicator(
                       onRefresh: _load,
                       color: AppColors.violet,
-                      child: ListView.separated(
-                        itemCount: list.length,
-                        separatorBuilder: (_, __) => const Divider(height: 1, color: AppColors.line),
-                        itemBuilder: (context, i) {
-                          final a = list[i];
-                          final owner = _ownerOf(a);
-                          final isOrphan = orphans.any((o) => o.relPath == a.relPath);
-                          return ListTile(
-                            dense: true,
-                            leading: _thumb(a),
-                            title: Text(a.name, style: GoogleFonts.inter(fontSize: 13, color: Colors.white, fontWeight: FontWeight.w500), maxLines: 1, overflow: TextOverflow.ellipsis),
-                            subtitle: Text('${a.relPath} • ${_fmtBytes(a.bytes)} • ${_fmtDate(a.modified)}${isOrphan ? " • orphan" : ""}', style: GoogleFonts.jetBrainsMono(fontSize: 10, color: isOrphan ? AppColors.warning : Colors.grey[500]), maxLines: 1, overflow: TextOverflow.ellipsis),
-                            trailing: owner != null
-                                ? TextButton(
-                                    onPressed: () => widget.onOpenNote?.call(owner),
-                                    child: Text('Reveal', style: GoogleFonts.inter(fontSize: 11, color: AppColors.violet)),
-                                  )
-                                : null,
-                            onTap: () {
-                              if (a.isImage) _previewImage(a);
-                            },
-                          );
-                        },
-                      ),
+                      displacement: 32,
+                      child: isTablet && filter != 'orphans'
+                          ? GridView.builder(
+                              physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+                              padding: const EdgeInsets.all(12),
+                              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: w >= 900 ? 4 : 3,
+                                crossAxisSpacing: 10,
+                                mainAxisSpacing: 10,
+                                childAspectRatio: 0.86,
+                              ),
+                              itemCount: list.length,
+                              itemBuilder: (context, i) => _gridCard(list[i]),
+                            )
+                          : ListView.separated(
+                              physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+                              itemCount: list.length,
+                              separatorBuilder: (_, __) => const Divider(height: 1, color: AppColors.line),
+                              itemBuilder: (context, i) {
+                                final a = list[i];
+                                final owner = _ownerOf(a);
+                                final isOrphan = orphans.any((o) => o.relPath == a.relPath);
+                                return ListTile(
+                                  dense: !isPhone,
+                                  contentPadding: EdgeInsets.symmetric(horizontal: isPhone ? 12 : 16, vertical: isPhone ? 6 : 4),
+                                  leading: _thumb(a, size: isPhone ? 44 : 36),
+                                  title: Text(a.name, style: GoogleFonts.inter(fontSize: isPhone ? 13.5 : 13, color: Colors.white, fontWeight: FontWeight.w500), maxLines: 1, overflow: TextOverflow.ellipsis),
+                                  subtitle: Text('${a.relPath} • ${_fmtBytes(a.bytes)}${isOrphan ? " • orphan" : ""}', style: GoogleFonts.jetBrainsMono(fontSize: 10, color: isOrphan ? AppColors.warning : Colors.grey[500]), maxLines: 1, overflow: TextOverflow.ellipsis),
+                                  trailing: owner != null
+                                      ? TextButton(
+                                          onPressed: () => widget.onOpenNote?.call(owner),
+                                          style: TextButton.styleFrom(minimumSize: const Size(60, 36)),
+                                          child: Text('Reveal', style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.violet)),
+                                        )
+                                      : null,
+                                  onTap: () {
+                                    if (a.isImage) _previewImage(a);
+                                  },
+                                );
+                              },
+                            ),
                     ),
         ),
       ],
@@ -181,27 +207,71 @@ class _FilesPageState extends State<FilesPage> {
     );
   }
 
-  Widget _thumb(AssetFile a) {
+  Widget _thumb(AssetFile a, {double size = 36}) {
     if (a.isImage) {
       final f = File(p.join(widget.vault.path, a.relPath));
       if (f.existsSync()) {
         return ClipRRect(
           borderRadius: BorderRadius.circular(6),
-          child: Image.file(f, width: 36, height: 36, fit: BoxFit.cover, errorBuilder: (_, __, ___) => _iconThumb(a)),
+          child: Image.file(f, width: size, height: size, fit: BoxFit.cover, errorBuilder: (_, __, ___) => _iconThumb(a, size: size)),
         );
       }
     }
-    return _iconThumb(a);
+    return _iconThumb(a, size: size);
   }
 
-  Widget _iconThumb(AssetFile a) {
+  Widget _iconThumb(AssetFile a, {double size = 36}) {
     final icon = a.isPdf ? Icons.picture_as_pdf : Icons.insert_drive_file_outlined;
     final color = a.isPdf ? Colors.red[300] : Colors.grey[400];
     return Container(
-      width: 36,
-      height: 36,
+      width: size,
+      height: size,
       decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(6), border: Border.all(color: AppColors.line)),
-      child: Icon(icon, size: 18, color: color),
+      child: Icon(icon, size: size * 0.5, color: color),
+    );
+  }
+
+  Widget _gridCard(AssetFile a) {
+    final isOrphan = orphans.any((o) => o.relPath == a.relPath);
+    final f = a.isImage ? File(p.join(widget.vault.path, a.relPath)) : null;
+    final owner = _ownerOf(a);
+    return InkWell(
+      onTap: () {
+        if (a.isImage) _previewImage(a);
+      },
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: isOrphan ? AppColors.warning.withValues(alpha: 0.5) : AppColors.line)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Expanded(
+            child: ClipRRect(
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
+              child: a.isImage && f != null && f.existsSync()
+                  ? Image.file(f, fit: BoxFit.cover, errorBuilder: (_, __, ___) => _iconThumb(a, size: 64))
+                  : Container(color: AppColors.paper, child: _iconThumb(a, size: 48)),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(8),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(a.name, style: GoogleFonts.inter(fontSize: 11, color: Colors.white, fontWeight: FontWeight.w600), maxLines: 1, overflow: TextOverflow.ellipsis),
+              const SizedBox(height: 2),
+              Text('${_fmtBytes(a.bytes)}${isOrphan ? " • orphan" : ""}', style: GoogleFonts.jetBrainsMono(fontSize: 9, color: isOrphan ? AppColors.warning : Colors.grey[500]), maxLines: 1, overflow: TextOverflow.ellipsis),
+              if (owner != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton(
+                        onPressed: () => widget.onOpenNote?.call(owner),
+                        style: OutlinedButton.styleFrom(minimumSize: const Size(0, 28), padding: EdgeInsets.zero, side: BorderSide(color: AppColors.line)),
+                        child: Text('Reveal', style: GoogleFonts.inter(fontSize: 10, color: AppColors.violet))),
+                  ),
+                ),
+            ]),
+          ),
+        ]),
+      ),
     );
   }
 

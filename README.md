@@ -24,23 +24,26 @@ Local-first notes for school. Type, handwrite (S Pen), link, search. Works offli
 Hotkeys: Ctrl+K palette, Ctrl+G Map, Ctrl+S save, Ctrl+B preview
 ```
 
-### Mobile (Android — bottom nav + FAB)
+### Mobile (Android — Samsung Notes-grade, phone + tablet)
 
 ```
-Phone: bottom nav [Notes | Map | Files] + FAB [ Typed | Photo | PDF | S Pen ]
-Editor tabs: Edit | Preview  •  Capture crops, writes assets/YYYY/MM/DD/<ulid>.jpg
+Phone (<600dp): bottom nav [Notes | Map | Files] + FAB Create (edge-to-edge gesture nav)
+  List → Detail stack, pull-to-refresh, Edit | Preview full-width, keyboard insets handled
+Tablet (600-900dp): rail [◈ Notes | Map | Files | S Pen] + 360dp list + paper (landscape)
+  Portrait falls back to phone stack; foldable inner display (840dp) treated as tablet
+Editor: title + path chip + Save dot, handwritten card inline, Connections + backlinks merged
 ```
 
-### Handwritten (S Pen — Galaxy Tab S6 Lite)
+### Handwritten (S Pen — Galaxy Tab S6 Lite / S8 perfect alternative)
 
-Canvas: pressure-sensitive Vector Ink (`assets/*.ink.json` ± `assets/*.jpg`), `RepaintBoundary`, debounced saves (800ms), side-button eraser, palm rejection, export PNG for OCR.
+Canvas: canonical `840×1188` (A4) vector Ink `assets/*.ink.json` + PNG `assets/YYYY/MM/*.png`, `RepaintBoundary` at 60/120 Hz, debounced saves (800ms), side-button eraser (stroke-path erase), palm rejection (400 ms window + stylus-active), pressure/tilt, hover cursor preview, `InteractiveViewer` pinch-zoom 0.3-4×, fit-to-width on open, templates `plain/ruled/dotted/grid`, coalesced points (~30% reduction), export PNG ≥840w for OCR, 44dp toolbar targets (Material 3).
 
 ### Key screens
 
-- **Notes** — FTS5 search (title/body/tags/OCR), filter pills, grouped list, autosave + dirty dot.
-- **Files** — `assets/` browser, thumbnail, `Reveal in note`, orphan filter.
-- **Map** — force graph from `edges` (wikilink/tag/manual), zoom/pan.
-- **Capture** — Typed/Photo/PDF/S Pen. Handwritten → `source: {type: handwritten, ocrStatus: pending}` + `OcrSidecar .ocr.json`.
+- **Notes** — FTS5 search (title/body/tags/OCR), filter pills, grouped list (`GroupedList` 72dp on phone), autosave 1.4s + `Saved` dot, wikilink `[[ ]]` + `#tag` autocomplete, pull-to-refresh, haptics.
+- **Files** — `assets/` browser grid on tablet (3-4 col) / list on phone, 44dp thumbs, `Reveal in note`, orphan filter, refresh.
+- **Map** — force graph from `edges` (wikilink/tag/manual), scrollable toolbar + zoom/pan/recenter, larger touch nodes on phone (14dp).
+- **Capture** — Typed/Photo/PDF/S Pen sheet (FAB Create). Photo crops → `assets/YYYY/MM/DD/<ulid>.jpg`, PDF import, handwritten → `source: {type: handwritten, ocrStatus: pending}` + `OcrSidecar .ocr.json`, templates plain/ruled/dotted/grid.
 
 > Screenshots: run locally and `flutter screenshot` or see `docs/` for ASCII renders above. Bundle preview at `app/build/linux/x64/release/bundle/`.
 
@@ -76,12 +79,13 @@ flowchart LR
 
 | Layer | Choice |
 |-------|--------|
-| App | Flutter 3.48, Riverpod, drift, `window_manager`, `flutter_markdown`, `flutter_math_fork` |
-| OCR | `google_mlkit_text_recognition` (Android) / `tesseract` CLI (Linux) + `OcrQueue` |
-| Ink | `perfect_freehand` → `assets/*.ink.json` |
+| App | Flutter 3.48, Riverpod, drift, `window_manager`, `flutter_markdown`, `flutter_math_fork` — edge-to-edge One UI, `PopScope` back, `SafeArea` insets |
+| OCR | `google_mlkit_text_recognition` (Android) / `tesseract` CLI (Linux) + `OcrQueue` — PNG ≥840w for quality |
+| Ink | `perfect_freehand` → `assets/*.ink.json` (canonical 840×1188, pressure/tilt, button eraser 22/34dp, InteractiveViewer 0.3-4×) |
+| Responsive | `lib/shared/responsive.dart` — phone<600 / tablet 600-900 / desktop/foldable≥840, portrait/landscape, gesture nav |
 | Server | Rust Axum 0.7 + Tokio + sqlx (SQLite) — single binary, LAN/Tailscale |
-| Vault | `ulid` IDs, `blake3` hashes, watcher `DirectoryWatcher` |
-| Packaging | `flutter build linux`, `cargo build --release` |
+| Vault | `ulid` IDs, `blake3` hashes, watcher `DirectoryWatcher` (debounced 350ms) |
+| Packaging | `flutter build linux`, `flutter build apk --release`, `cargo build --release` |
 
 Full spec: [`ARCHITECTURE.md`](ARCHITECTURE.md) · Build order: [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md) · Packaging: [`docs/PACKAGING.md`](docs/PACKAGING.md)
 

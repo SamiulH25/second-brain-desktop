@@ -34,6 +34,11 @@ class _HandwrittenNotePageState extends State<HandwrittenNotePage> {
   bool _dirty = false;
   VaultNote? _note;
 
+  bool _didInitSize = false;
+  String _pageTemplate = 'plain'; // plain | ruled | dotted | grid — Samsung Notes style
+  final TransformationController _viewerCtrl = TransformationController();
+  bool _viewerFitDone = false;
+
   @override
   void initState() {
     super.initState();
@@ -42,18 +47,39 @@ class _HandwrittenNotePageState extends State<HandwrittenNotePage> {
     if (_note != null) {
       _loadInk();
     } else {
-      doc = InkDocument(size: _tabletSize());
+      doc = InkDocument(size: _adaptiveCanvasSize());
       _history.add(doc);
     }
     titleCtrl.addListener(() => _scheduleSave());
   }
 
-  Size _tabletSize() {
-    // S6 Lite: use available screen minus chrome, keep 1:1.6 ratio like A4
-    final w = MediaQueryData.fromView(View.of(context)).size.width;
-    // On tablet, canvas width = screen - 32 padding, height ~ 1.4*width
-    final cw = (w - 32).clamp(600, 1600).toDouble();
-    return Size(cw, cw * 1.45);
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_didInitSize) return;
+    _didInitSize = true;
+    if (_note == null && _history.length == 1) {
+      final s = _adaptiveCanvasSize();
+      setState(() {
+        doc = InkDocument(size: s);
+        _history[0] = doc;
+      });
+    }
+  }
+
+  Size _adaptiveCanvasSize() {
+    // Samsung Notes canonical — fixed A4-like page so notes look identical phone/tablet
+    // Display scales via InteractiveViewer; storage stays portable
+    // Use 840x1188 (≈ A4 @ 72dpi) — balances memory + OCR quality
+    return const Size(840, 1188);
+  }
+
+  Size _tabletSize() => _adaptiveCanvasSize();
+
+  // display size scales to screen width while preserving logical coordinates
+  double _displayScale(BuildContext context) {
+    final avail = MediaQuery.sizeOf(context).width - (MediaQuery.sizeOf(context).width < 600 ? 16 : 32);
+    return (avail / doc.size.width).clamp(0.45, 1.0);
   }
 
   Future<void> _loadInk() async {
@@ -199,117 +225,192 @@ class _HandwrittenNotePageState extends State<HandwrittenNotePage> {
   void dispose() {
     _debounce?.cancel();
     titleCtrl.dispose();
+    _viewerCtrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final isTablet = MediaQuery.sizeOf(context).width >= 600;
-    return Scaffold(
-      backgroundColor: const Color(0xFF0E0D12),
-      appBar: AppBar(
+    final w = MediaQuery.sizeOf(context).width;
+    final isTablet = w >= 600;
+    final isPhone = w < 600;
+    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+    return PopScope(
+      canPop: true,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (_dirty) await _save(silent: true);
+      },
+      child: Scaffold(
         backgroundColor: const Color(0xFF0E0D12),
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        leading: IconButton(icon: const Icon(Icons.arrow_back, color: Colors.white), onPressed: () async {
-          if (_dirty) await _save(silent: true);
-          if (mounted) Navigator.pop(context, _note);
-        }),
-        title: SizedBox(
-          height: 36,
-          child: TextField(
-            controller: titleCtrl,
-            style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 16),
-            decoration: InputDecoration(
-              hintText: 'Handwritten note…',
-              hintStyle: GoogleFonts.inter(color: Colors.grey[600], fontSize: 16),
-              border: InputBorder.none,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+        resizeToAvoidBottomInset: false,
+        appBar: AppBar(
+          backgroundColor: const Color(0xFF0E0D12),
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          scrolledUnderElevation: 0,
+          leading: IconButton(icon: const Icon(Icons.arrow_back, color: Colors.white), tooltip: 'Back', onPressed: () async {
+            HapticFeedback.selectionClick();
+            if (_dirty) await _save(silent: true);
+            if (mounted) Navigator.pop(context, _note);
+          }),
+          title: SizedBox(
+            height: 36,
+            child: TextField(
+              controller: titleCtrl,
+              textCapitalization: TextCapitalization.sentences,
+              style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w700, fontSize: isPhone ? 15 : 16),
+              decoration: InputDecoration(
+                hintText: 'Handwritten note…',
+                hintStyle: GoogleFonts.inter(color: Colors.grey[600], fontSize: isPhone ? 15 : 16),
+                border: InputBorder.none,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
             ),
           ),
-        ),
-        actions: [
-          IconButton(icon: Icon(Icons.undo, color: historyIndex > 0 ? Colors.white : Colors.grey[700]), onPressed: _undo),
-          IconButton(icon: Icon(Icons.redo, color: historyIndex < _history.length - 1 ? Colors.white : Colors.grey[700]), onPressed: _redo),
-          const SizedBox(width: 4),
-          FilledButton.icon(
-            onPressed: _saving ? null : () => _save(silent: false),
-            icon: _saving ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.save, size: 16),
-            label: Text(_saving ? 'Saving…' : 'Save', style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600)),
-            style: FilledButton.styleFrom(backgroundColor: const Color(0xFF8B7FF5), foregroundColor: Colors.white, minimumSize: const Size(0, 34)),
-          ),
-          const SizedBox(width: 8),
-        ],
-        bottom: PreferredSize(preferredSize: const Size.fromHeight(1), child: Container(height: 1, color: const Color(0xFF2A2835))),
-      ),
-      body: Column(children: [
-        // Toolbar — S Pen optimized: large hit targets, eraser via button also, pen palette
-        Container(
-          height: 52,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: BoxDecoration(color: const Color(0xFF14131A), border: Border(bottom: BorderSide(color: const Color(0xFF2A2835)))),
-          child: Row(children: [
-            _toolBtn(Icons.edit, !isEraser, () => setState(() => isEraser = false), tip: 'Pen (S Pen button also)'),
-            const SizedBox(width: 8),
-            _toolBtn(Icons.auto_fix_normal, isEraser, () => setState(() => isEraser = true), tip: 'Eraser — drag over strokes. S Pen button+drag also.'),
-            const SizedBox(width: 12),
-            Container(width: 1, height: 24, color: const Color(0xFF2A2835)),
-            const SizedBox(width: 12),
-            // Colors — high contrast for handwriting
-            for (final c in [Colors.black, const Color(0xFF1E3A8A), const Color(0xFFB91C1C), const Color(0xFF166534)])
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: InkWell(
-                  onTap: () => setState(() => penColor = c),
-                  borderRadius: BorderRadius.circular(12),
-                  child: Container(width: 28, height: 28, decoration: BoxDecoration(color: c, shape: BoxShape.circle, border: Border.all(color: penColor == c ? const Color(0xFF8B7FF5) : Colors.white24, width: penColor == c ? 3 : 1))),
-                ),
+          actions: [
+            IconButton(icon: Icon(Icons.undo, color: historyIndex > 0 ? Colors.white : Colors.grey[700]), tooltip: 'Undo', onPressed: historyIndex > 0 ? () { HapticFeedback.selectionClick(); _undo(); } : null),
+            IconButton(icon: Icon(Icons.redo, color: historyIndex < _history.length - 1 ? Colors.white : Colors.grey[700]), tooltip: 'Redo', onPressed: historyIndex < _history.length - 1 ? () { HapticFeedback.selectionClick(); _redo(); } : null),
+            if (!isPhone) const SizedBox(width: 4),
+            if (!isPhone)
+              FilledButton.icon(
+                onPressed: _saving ? null : () => _save(silent: false),
+                icon: _saving ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.save, size: 16),
+                label: Text(_saving ? 'Saving…' : 'Save', style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600)),
+                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF8B7FF5), foregroundColor: Colors.white, minimumSize: const Size(0, 34)),
+              )
+            else
+              IconButton(
+                icon: _saving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF8B7FF5))) : const Icon(Icons.save, color: Color(0xFF8B7FF5)),
+                tooltip: 'Save',
+                onPressed: _saving ? null : () => _save(silent: false),
               ),
             const SizedBox(width: 8),
-            // Width
-            PopupMenuButton<double>(
-              initialValue: penWidth,
-              onSelected: (v) => setState(() => penWidth = v),
-              itemBuilder: (_) => [1.8, 2.6, 3.8, 5.2].map((w) => PopupMenuItem(value: w, child: Row(children: [Container(width: 24, height: w, decoration: BoxDecoration(color: penColor, borderRadius: BorderRadius.circular(2))), const SizedBox(width: 8), Text('${w.toStringAsFixed(1)} pt', style: GoogleFonts.inter(fontSize: 12))]))).toList(),
-              child: Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6), decoration: BoxDecoration(color: const Color(0xFF1E1D26), borderRadius: BorderRadius.circular(20), border: Border.all(color: const Color(0xFF2A2835))), child: Row(children: [Icon(Icons.line_weight, size: 14, color: Colors.grey[400]), const SizedBox(width: 6), Text('${penWidth.toStringAsFixed(1)}', style: GoogleFonts.jetBrainsMono(fontSize: 12, color: Colors.white))])),
-            ),
-            const Spacer(),
-            if (isTablet) Text('S Pen • pressure • button eraser • palm rejection', style: GoogleFonts.jetBrainsMono(fontSize: 10, color: Colors.grey[600])),
-          ]),
+          ],
+          bottom: PreferredSize(preferredSize: const Size.fromHeight(1), child: Container(height: 1, color: const Color(0xFF2A2835))),
         ),
-        Expanded(
-          child: Container(
-            color: const Color(0xFF1A1820),
-            alignment: Alignment.topCenter,
+        body: Column(children: [
+          // Toolbar — Samsung Notes style: horizontally scrollable on phone, larger 44dp targets
+          Container(
+            height: isPhone ? 56 : 52,
+            decoration: BoxDecoration(color: const Color(0xFF14131A), border: Border(bottom: BorderSide(color: const Color(0xFF2A2835)))),
             child: SingleChildScrollView(
-              scrollDirection: Axis.vertical,
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Container(
-                    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(6), boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.3), blurRadius: 18, offset: const Offset(0, 6))]),
-                    child: InkCanvas(initial: doc, onChanged: _onDocChanged, eraser: isEraser, penColor: penColor, penWidth: penWidth),
+              scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
+              padding: EdgeInsets.symmetric(horizontal: 12, vertical: isPhone ? 8 : 6),
+              child: Row(children: [
+                _toolBtn(Icons.edit, !isEraser, () { HapticFeedback.selectionClick(); setState(() => isEraser = false); }, tip: 'Pen (S Pen button also)'),
+                const SizedBox(width: 8),
+                _toolBtn(Icons.auto_fix_normal, isEraser, () { HapticFeedback.selectionClick(); setState(() => isEraser = true); }, tip: 'Eraser — drag over strokes. S Pen button+drag also.'),
+                const SizedBox(width: 12),
+                Container(width: 1, height: 24, color: const Color(0xFF2A2835)),
+                const SizedBox(width: 12),
+                // Colors — Samsung Notes palette
+                for (final c in [Colors.black, const Color(0xFF1E3A8A), const Color(0xFFB91C1C), const Color(0xFF166534), const Color(0xFF7C3AED)])
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: InkWell(
+                      onTap: () { HapticFeedback.selectionClick(); setState(() => penColor = c); },
+                      borderRadius: BorderRadius.circular(14),
+                      child: Container(width: 30, height: 30, decoration: BoxDecoration(color: c, shape: BoxShape.circle, border: Border.all(color: penColor == c ? const Color(0xFF8B7FF5) : Colors.white24, width: penColor == c ? 3 : 1))),
+                    ),
                   ),
+                const SizedBox(width: 4),
+                PopupMenuButton<double>(
+                  initialValue: penWidth,
+                  onSelected: (v) { HapticFeedback.selectionClick(); setState(() => penWidth = v); },
+                  itemBuilder: (_) => [1.6, 2.6, 3.8, 5.2, 7.0].map((w) => PopupMenuItem(value: w, child: Row(children: [Container(width: 28, height: w, decoration: BoxDecoration(color: penColor, borderRadius: BorderRadius.circular(2))), const SizedBox(width: 8), Text('${w.toStringAsFixed(1)} pt', style: GoogleFonts.inter(fontSize: 12))]))).toList(),
+                  child: Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7), decoration: BoxDecoration(color: const Color(0xFF1E1D26), borderRadius: BorderRadius.circular(20), border: Border.all(color: const Color(0xFF2A2835))), child: Row(children: [Icon(Icons.line_weight, size: 14, color: Colors.grey[400]), const SizedBox(width: 6), Text('${penWidth.toStringAsFixed(1)}', style: GoogleFonts.jetBrainsMono(fontSize: 12, color: Colors.white))])),
                 ),
-              ),
+                const SizedBox(width: 12),
+                Container(width: 1, height: 24, color: const Color(0xFF2A2835)),
+                const SizedBox(width: 12),
+                // Page template — Samsung Notes: plain / ruled / dotted / grid
+                for (final t in ['plain', 'ruled', 'dotted', 'grid'])
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: ChoiceChip(
+                      label: Text(t, style: GoogleFonts.inter(fontSize: 11, color: _pageTemplate == t ? Colors.white : Colors.grey[400])),
+                      selected: _pageTemplate == t,
+                      onSelected: (_) { HapticFeedback.selectionClick(); setState(() => _pageTemplate = t); },
+                      selectedColor: const Color(0xFF8B7FF5),
+                      backgroundColor: const Color(0xFF1E1D26),
+                      side: BorderSide(color: _pageTemplate == t ? const Color(0xFF8B7FF5) : const Color(0xFF2A2835)),
+                      showCheckmark: false,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                if (isTablet) ...[
+                  const SizedBox(width: 12),
+                  Text('S Pen • pressure • button eraser • palm rejection', style: GoogleFonts.jetBrainsMono(fontSize: 10, color: Colors.grey[600])),
+                ],
+              ]),
             ),
           ),
-        ),
-        // Bottom hint for S6 Lite
-        Container(
-          height: 28,
-          color: const Color(0xFF0E0D12),
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Row(children: [
-            Icon(Icons.lightbulb_outline, size: 12, color: Colors.grey[600]),
-            const SizedBox(width: 6),
-            Text('Tip: rest palm — S Pen auto-rejects touch. Hold side button to erase.', style: GoogleFonts.inter(fontSize: 10, color: Colors.grey[600])),
-            const Spacer(),
-            Text('${doc.strokes.length} strokes • ${(_history.length)} history', style: GoogleFonts.jetBrainsMono(fontSize: 10, color: Colors.grey[700])),
-          ]),
-        ),
-      ]),
+          Expanded(
+            child: Container(
+              color: const Color(0xFF1A1820),
+              child: LayoutBuilder(builder: (context, constraints) {
+                final canvasW = doc.size.width;
+                final canvasH = doc.size.height;
+                final fitScale = _displayScale(context);
+                if (!_viewerFitDone) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (!_viewerFitDone && mounted) {
+                      _viewerCtrl.value = Matrix4.identity()..scale(fitScale);
+                      _viewerFitDone = true;
+                    }
+                  });
+                }
+                return InteractiveViewer(
+                  transformationController: _viewerCtrl,
+                  minScale: 0.3,
+                  maxScale: 4.0,
+                  boundaryMargin: const EdgeInsets.all(400),
+                  panEnabled: true,
+                  scaleEnabled: true,
+                  child: SingleChildScrollView(
+                    physics: const BouncingScrollPhysics(),
+                    child: Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(isPhone ? 8 : 16),
+                        child: Container(
+                          width: canvasW,
+                          height: canvasH,
+                          decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8), boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.3), blurRadius: 18, offset: const Offset(0, 6))]),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: Stack(children: [
+                              Positioned.fill(child: CustomPaint(painter: _TemplatePainter(_pageTemplate))),
+                              InkCanvas(initial: doc, onChanged: _onDocChanged, eraser: isEraser, penColor: penColor, penWidth: penWidth),
+                            ]),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }),
+            ),
+          ),
+          // Bottom hint — SafeArea aware, larger on phone
+          SafeArea(
+            top: false,
+            child: Container(
+              height: isPhone ? 34 : 28,
+              color: const Color(0xFF0E0D12),
+              padding: EdgeInsets.symmetric(horizontal: 12, vertical: isPhone ? 6 : 0),
+              child: Row(children: [
+                Icon(Icons.lightbulb_outline, size: 12, color: Colors.grey[600]),
+                const SizedBox(width: 6),
+                Expanded(child: Text(isPhone ? 'Rest palm • S Pen button erases • Pinch to zoom' : 'Tip: rest palm — S Pen auto-rejects touch. Hold side button to erase. Pinch to zoom.', style: GoogleFonts.inter(fontSize: 10, color: Colors.grey[600]), overflow: TextOverflow.ellipsis)),
+                const SizedBox(width: 8),
+                Text('${doc.strokes.length} • ${(_history.length)}', style: GoogleFonts.jetBrainsMono(fontSize: 10, color: Colors.grey[700])),
+                if (bottomInset > 0) SizedBox(width: bottomInset),
+              ]),
+            ),
+          ),
+        ]),
+      ),
     );
   }
 
@@ -319,11 +420,50 @@ class _HandwrittenNotePageState extends State<HandwrittenNotePage> {
           onTap: tap,
           borderRadius: BorderRadius.circular(10),
           child: Container(
-            width: 38,
-            height: 38,
+            width: 44, // ≥48dp touch with padding — Samsung Notes compliant
+            height: 44,
             decoration: BoxDecoration(color: sel ? const Color(0xFF8B7FF5) : const Color(0xFF1E1D26), borderRadius: BorderRadius.circular(10), border: Border.all(color: sel ? const Color(0xFF8B7FF5) : const Color(0xFF2A2835))),
             child: Icon(icon, size: 18, color: sel ? Colors.white : Colors.grey[400]),
           ),
         ),
       );
+}
+
+class _TemplatePainter extends CustomPainter {
+  final String template;
+  _TemplatePainter(this.template);
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawRect(Offset.zero & size, Paint()..color = Colors.white);
+    if (template == 'plain') {
+      // subtle dots already handled by InkPainter; keep clean
+      return;
+    }
+    if (template == 'ruled') {
+      final p = Paint()..color = const Color(0xFFD6E4F0)..strokeWidth = 0.8;
+      for (double y = 48; y < size.height; y += 28) {
+        canvas.drawLine(Offset(0, y), Offset(size.width, y), p);
+      }
+      final margin = Paint()..color = const Color(0xFFE8B4B8)..strokeWidth = 1;
+      canvas.drawLine(const Offset(48, 0), Offset(48, size.height), margin);
+      return;
+    }
+    if (template == 'dotted') {
+      final p = Paint()..color = const Color(0x1A000000);
+      for (double y = 24; y < size.height; y += 24) {
+        for (double x = 24; x < size.width; x += 24) {
+          canvas.drawCircle(Offset(x, y), 0.9, p);
+        }
+      }
+      return;
+    }
+    if (template == 'grid') {
+      final p = Paint()..color = const Color(0x12000000)..strokeWidth = 0.7;
+      for (double x = 0; x < size.width; x += 24) canvas.drawLine(Offset(x, 0), Offset(x, size.height), p);
+      for (double y = 0; y < size.height; y += 24) canvas.drawLine(Offset(0, y), Offset(size.width, y), p);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _TemplatePainter old) => old.template != template;
 }

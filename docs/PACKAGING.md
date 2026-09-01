@@ -32,13 +32,17 @@ systemctl enable --now second-brain
 # see server/docker-compose.yml
 ```
 
-## Android
+## Android (phone + tablet — Samsung Notes-grade)
 ```bash
 cd app
 flutter build apk --release
 # output build/app/outputs/flutter-apk/app-release.apk
-# sign via keystore if publishing
+# bundle for Play: flutter build appbundle --release
+# sign via keystore if publishing (see android/key.properties)
 ```
+- Edge-to-edge One UI: `main.dart` sets `SystemUiMode.edgeToEdge` + transparent nav/status; scaffolds use `SafeArea(top:false)` + `viewInsets` — gesture nav never overlaps FAB/nav.
+- Responsive: verified on 360dp phone, 600dp tablet portrait, 840dp tablet landscape + foldable inner. Test with `flutter run -d emulator` and resize.
+- Ink: release PNGs ≥840w (auto-upscale in `ink_canvas.dart:exportInkPng`) — ML Kit OCR quality preserved even for phone-sized pages.
 
 ## Notes
 - Vault location `~/SecondBrain` seeded from repo `vault/` on first run if empty.

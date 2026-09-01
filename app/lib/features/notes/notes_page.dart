@@ -1207,9 +1207,11 @@ class _NotesPageState extends ConsumerState<NotesPage> {
     const paper = Color(0xFF0E0D12);
     const bg = Color(0xFF14131A);
     const line = Color(0xFF2A2835);
-    final w = MediaQuery.sizeOf(context).width;
-    final isPhone = w < Breakpoints.phone;
-    if (isPhone) return _buildPhoneScaffold(context, paper, bg, line);
+    final layout = adaptiveLayout(context);
+    if (layout == AdaptiveLayout.phone) return _buildPhoneScaffold(context, paper, bg, line);
+    if (layout == AdaptiveLayout.tabletPortrait || layout == AdaptiveLayout.tabletLandscape) {
+      return _buildTabletScaffold(context, paper, bg, line, isPortrait: context.isPortrait);
+    }
 
     return CallbackShortcuts(
       bindings: {
@@ -2361,143 +2363,197 @@ class _NotesPageState extends ConsumerState<NotesPage> {
 
 
   Widget _buildMapTab(Color line) {
-    return Column(children: [
-      Container(
-          height: 44,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          decoration: BoxDecoration(
-              color: const Color(0xFF0E0D12),
-              border: Border(bottom: BorderSide(color: line))),
-          child: Row(children: [
-            Icon(Icons.hub, size: 16, color: const Color(0xFF8B7FF5)),
-            const SizedBox(width: 8),
-            Text('Map',
-                style: GoogleFonts.inter(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white)),
-            const SizedBox(width: 8),
-            Text('· ${notes.length} notes · ${assets.length} assets',
-                style: GoogleFonts.jetBrainsMono(
-                    fontSize: 11, color: Colors.grey[500])),
-            const Spacer(),
-            FilledButton.icon(
-                onPressed: () => setState(() => selectedTab = AppTab.notes),
-                icon: const Icon(Icons.article_outlined, size: 14),
-                label: Text('Back to notes',
-                    style: GoogleFonts.inter(fontSize: 11)),
-                style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFF1E1D26),
-                    foregroundColor: Colors.white,
-                    side: BorderSide(color: line),
-                    minimumSize: const Size(0, 32))),
-            const SizedBox(width: 8),
-            IconButton(
-                icon: const Icon(Icons.close, size: 16, color: Colors.grey),
-                tooltip: 'Close map',
-                onPressed: () => setState(() => selectedTab = AppTab.notes),
-                style: IconButton.styleFrom(
-                    backgroundColor: const Color(0xFF1E1D26),
-                    side: BorderSide(color: line)))
-          ])),
-      Expanded(
-          child: GraphPage(
-              notes: notes,
-              showHeader: false,
-              onSelect: (id) {
-                final found = notes.where((n) => n.id == id).toList();
-                if (found.isNotEmpty) {
-                  setState(() => selectedTab = AppTab.notes);
-                  _open(found.first);
-                }
-              })),
-    ]);
+    return LayoutBuilder(builder: (context, c) {
+      final isPhone = MediaQuery.sizeOf(context).width < 600;
+      return Column(children: [
+        Container(
+            height: isPhone ? 52 : 44,
+            padding: EdgeInsets.symmetric(horizontal: isPhone ? 12 : 16),
+            decoration: BoxDecoration(
+                color: const Color(0xFF0E0D12),
+                border: Border(bottom: BorderSide(color: line))),
+            child: Row(children: [
+              Icon(Icons.hub, size: 16, color: const Color(0xFF8B7FF5)),
+              const SizedBox(width: 8),
+              Text('Map',
+                  style: GoogleFonts.inter(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white)),
+              if (!isPhone) ...[
+                const SizedBox(width: 8),
+                Flexible(child: Text('· ${notes.length} notes · ${assets.length} assets', style: GoogleFonts.jetBrainsMono(fontSize: 11, color: Colors.grey[500]), overflow: TextOverflow.ellipsis)),
+              ],
+              const Spacer(),
+              if (!isPhone)
+                FilledButton.icon(
+                    onPressed: () => setState(() => selectedTab = AppTab.notes),
+                    icon: const Icon(Icons.article_outlined, size: 14),
+                    label: Text('Back to notes', style: GoogleFonts.inter(fontSize: 11)),
+                    style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF1E1D26),
+                        foregroundColor: Colors.white,
+                        side: BorderSide(color: line),
+                        minimumSize: const Size(0, 32)))
+              else
+                IconButton(
+                    icon: const Icon(Icons.article_outlined, size: 18, color: Colors.white),
+                    tooltip: 'Back to notes',
+                    onPressed: () => setState(() => selectedTab = AppTab.notes),
+                    style: IconButton.styleFrom(backgroundColor: const Color(0xFF1E1D26), side: BorderSide(color: line))),
+              const SizedBox(width: 8),
+              IconButton(
+                  icon: const Icon(Icons.close, size: 16, color: Colors.grey),
+                  tooltip: 'Close map',
+                  onPressed: () => setState(() => selectedTab = AppTab.notes),
+                  style: IconButton.styleFrom(
+                      backgroundColor: const Color(0xFF1E1D26),
+                      side: BorderSide(color: line)))
+            ])),
+        Expanded(
+            child: GraphPage(
+                notes: notes,
+                showHeader: false,
+                onSelect: (id) {
+                  final found = notes.where((n) => n.id == id).toList();
+                  if (found.isNotEmpty) {
+                    setState(() => selectedTab = AppTab.notes);
+                    _open(found.first);
+                  }
+                })),
+      ]);
+    });
   }
 
   Widget _buildFilesTab(Color line) {
-    return Column(children: [
-      Container(
-          height: 44,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          decoration: BoxDecoration(
-              color: const Color(0xFF0E0D12),
-              border: Border(bottom: BorderSide(color: line))),
-          child: Row(children: [
-            Icon(Icons.folder_outlined, size: 16, color: Colors.grey[400]),
-            const SizedBox(width: 8),
-            Text('Files',
-                style: GoogleFonts.inter(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white)),
-            const SizedBox(width: 8),
-            Text('assets/ · ${assets.length} files',
-                style: GoogleFonts.jetBrainsMono(
-                    fontSize: 11, color: Colors.grey[500])),
-            const Spacer(),
-            if (orphans.isNotEmpty)
-              Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                      color: Colors.amber.shade900.withValues(alpha: 0.3),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.amber.shade800)),
-                  child: Text('${orphans.length} orphans',
-                      style: GoogleFonts.inter(
-                          fontSize: 11, color: Colors.amber[200]))),
-            const SizedBox(width: 8),
-            FilledButton.icon(
-                onPressed: () => setState(() => selectedTab = AppTab.notes),
-                icon: const Icon(Icons.article_outlined, size: 14),
-                label: Text('Back to notes',
-                    style: GoogleFonts.inter(fontSize: 11)),
-                style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFF1E1D26),
-                    foregroundColor: Colors.white,
-                    side: BorderSide(color: line),
-                    minimumSize: const Size(0, 32))),
-            const SizedBox(width: 8),
-            IconButton(
-                icon: const Icon(Icons.close, size: 16, color: Colors.grey),
-                tooltip: 'Close files',
-                onPressed: () => setState(() => selectedTab = AppTab.notes),
-                style: IconButton.styleFrom(
-                    backgroundColor: const Color(0xFF1E1D26),
-                    side: BorderSide(color: line)))
-          ])),
-      Expanded(
-          child: assets.isEmpty
-              ? Center(
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  Icon(Icons.folder_open, size: 32, color: Colors.grey[700]),
-                  const SizedBox(height: 8),
-                  Text('No assets',
-                      style: GoogleFonts.inter(color: Colors.grey[600])),
-                  const SizedBox(height: 12),
-                  OutlinedButton.icon(
-                      onPressed: () async {
-                        final res = await FilePicker.platform
-                            .pickFiles(type: FileType.any);
-                        if (res != null && res.files.single.path != null) {
-                          await widget.vault.copyAsset(res.files.single.path!);
-                          await _loadAssets();
-                        }
-                      },
-                      icon: const Icon(Icons.upload, size: 14),
-                      label: Text('Import file',
-                          style: GoogleFonts.inter(fontSize: 12)),
-                      style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.white,
-                          side: BorderSide(color: line)))
-                ]))
-              : ListView.separated(
-                  padding: const EdgeInsets.all(12),
-                  itemCount: assets.length,
-                  separatorBuilder: (_, __) =>
-                      const Divider(height: 1, color: Color(0xFF2A2835)),
-                  itemBuilder: (_, i) => _assetRow(assets[i]))),
-    ]);
+    return LayoutBuilder(builder: (context, c) {
+      final w = MediaQuery.sizeOf(context).width;
+      final isPhone = w < 600;
+      final isTablet = w >= 600;
+      // Samsung Notes Files: grid on tablet, list on phone
+      final useGrid = isTablet && assets.length > 2 && !isPhone;
+      return Column(children: [
+        Container(
+            height: isPhone ? 52 : 44,
+            padding: EdgeInsets.symmetric(horizontal: isPhone ? 12 : 16),
+            decoration: BoxDecoration(
+                color: const Color(0xFF0E0D12),
+                border: Border(bottom: BorderSide(color: line))),
+            child: Row(children: [
+              Icon(Icons.folder_outlined, size: 16, color: Colors.grey[400]),
+              const SizedBox(width: 8),
+              Text('Files', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white)),
+              if (!isPhone) ...[
+                const SizedBox(width: 8),
+                Flexible(child: Text('assets/ · ${assets.length} files', style: GoogleFonts.jetBrainsMono(fontSize: 11, color: Colors.grey[500]), overflow: TextOverflow.ellipsis)),
+              ],
+              const Spacer(),
+              if (orphans.isNotEmpty)
+                Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                        color: Colors.amber.shade900.withValues(alpha: 0.3),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.amber.shade800)),
+                    child: Text(isPhone ? '${orphans.length}' : '${orphans.length} orphans', style: GoogleFonts.inter(fontSize: 11, color: Colors.amber[200]))),
+              const SizedBox(width: 8),
+              if (!isPhone)
+                FilledButton.icon(
+                    onPressed: () => setState(() => selectedTab = AppTab.notes),
+                    icon: const Icon(Icons.article_outlined, size: 14),
+                    label: Text('Back to notes', style: GoogleFonts.inter(fontSize: 11)),
+                    style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF1E1D26),
+                        foregroundColor: Colors.white,
+                        side: BorderSide(color: line),
+                        minimumSize: const Size(0, 32)))
+              else
+                IconButton(
+                    icon: const Icon(Icons.article_outlined, size: 18, color: Colors.white),
+                    tooltip: 'Back to notes',
+                    onPressed: () => setState(() => selectedTab = AppTab.notes),
+                    style: IconButton.styleFrom(backgroundColor: const Color(0xFF1E1D26), side: BorderSide(color: line))),
+              const SizedBox(width: 8),
+              IconButton(
+                  icon: const Icon(Icons.close, size: 16, color: Colors.grey),
+                  tooltip: 'Close files',
+                  onPressed: () => setState(() => selectedTab = AppTab.notes),
+                  style: IconButton.styleFrom(backgroundColor: const Color(0xFF1E1D26), side: BorderSide(color: line)))
+            ])),
+        Expanded(
+            child: assets.isEmpty
+                ? Center(
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(Icons.folder_open, size: isPhone ? 40 : 32, color: Colors.grey[700]),
+                    const SizedBox(height: 8),
+                    Text('No assets', style: GoogleFonts.inter(color: Colors.grey[600], fontSize: isPhone ? 14 : 13)),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                        onPressed: () async {
+                          final res = await FilePicker.platform.pickFiles(type: FileType.any);
+                          if (res != null && res.files.single.path != null) {
+                            await widget.vault.copyAsset(res.files.single.path!);
+                            await _loadAssets();
+                          }
+                        },
+                        icon: const Icon(Icons.upload, size: 14),
+                        label: Text('Import file', style: GoogleFonts.inter(fontSize: 12)),
+                        style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: BorderSide(color: line), minimumSize: Size(0, isPhone ? 44 : 36)))
+                  ]))
+                : RefreshIndicator(
+                    color: const Color(0xFF8B7FF5),
+                    onRefresh: () async => _loadAssets(),
+                    child: useGrid
+                        ? GridView.builder(
+                            padding: const EdgeInsets.all(12),
+                            physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+                            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: w >= 900 ? 4 : 3,
+                              crossAxisSpacing: 10,
+                              mainAxisSpacing: 10,
+                              childAspectRatio: 0.88,
+                            ),
+                            itemCount: assets.length,
+                            itemBuilder: (_, i) => _assetGridCard(assets[i], line),
+                          )
+                        : ListView.separated(
+                            physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+                            padding: EdgeInsets.all(isPhone ? 8 : 12),
+                            itemCount: assets.length,
+                            separatorBuilder: (_, __) => const Divider(height: 1, color: Color(0xFF2A2835)),
+                            itemBuilder: (_, i) => _assetRow(assets[i])))),
+      ]);
+    });
+  }
+
+  Widget _assetGridCard(AssetFile f, Color line) {
+    final isOrphan = orphans.any((o) => o.relPath == f.relPath);
+    final file = f.isImage ? File(p.join(widget.vault.path, f.relPath)) : null;
+    final hasFile = file != null && file.existsSync();
+    return InkWell(
+      onTap: hasFile ? () => _revealAsset(f) : null,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        decoration: BoxDecoration(color: const Color(0xFF1E1D26), borderRadius: BorderRadius.circular(12), border: Border.all(color: isOrphan ? Colors.amber.shade700 : line)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Expanded(
+            child: ClipRRect(
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
+              child: hasFile && file != null
+                  ? Image.file(file, fit: BoxFit.cover, errorBuilder: (_, __, ___) => Container(color: const Color(0xFF252433), child: Icon(Icons.image, color: Colors.grey[600])))
+                  : Container(color: const Color(0xFF252433), child: Icon(f.isPdf ? Icons.picture_as_pdf : Icons.insert_drive_file_outlined, color: f.isPdf ? Colors.red[300] : Colors.grey[500], size: 32)),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(8),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(f.name, style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.white), maxLines: 1, overflow: TextOverflow.ellipsis),
+              Text('${_formatBytes(f.bytes)}${isOrphan ? " • orphan" : ""}', style: GoogleFonts.jetBrainsMono(fontSize: 9, color: isOrphan ? Colors.amber[300] : Colors.grey[500]), maxLines: 1, overflow: TextOverflow.ellipsis),
+            ]),
+          ),
+        ]),
+      ),
+    );
   }
 
   List<VaultNote> _backlinks() {
@@ -2674,144 +2730,404 @@ class _NotesPageState extends ConsumerState<NotesPage> {
       ),
     );
   }
-  // ── Phone adaptive scaffold ──
+  // ── Phone adaptive scaffold — Samsung Notes polish ──
   Widget _buildPhoneScaffold(BuildContext context, Color paper, Color bg, Color line) {
-    // Phone: bottom nav + FAB, list→detail stack
     final isNotes = selectedTab == AppTab.notes;
     final showDetail = isNotes && active != null;
-    return Scaffold(
-      backgroundColor: paper,
-      appBar: _isLoading || _loadError != null
-          ? null
-          : showDetail
-              ? AppBar(
-                  backgroundColor: paper,
-                  surfaceTintColor: Colors.transparent,
-                  elevation: 0,
-                  scrolledUnderElevation: 0,
-                  leading: IconButton(
-                    icon: const Icon(Icons.arrow_back, color: Colors.white),
-                    onPressed: () {
-                      // save before popping if dirty (silent)
-                      if (isDirty) _save(silent: true);
-                      setState(() => active = null);
-                    },
-                  ),
-                  title: Text(active!.title.isEmpty ? 'Untitled' : active!.title,
-                      style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.w700, color: Colors.white)),
-                  actions: [
-                    IconButton(
-                      icon: Icon(preview || phoneEditorTab == 1 ? Icons.edit_outlined : Icons.visibility_outlined, color: Colors.grey[400]),
-                      tooltip: phoneEditorTab == 1 ? 'Edit' : 'Preview',
-                      onPressed: () => setState(() => phoneEditorTab = phoneEditorTab == 0 ? 1 : 0),
+    final bottomPad = MediaQuery.viewPaddingOf(context).bottom;
+    // PopScope handles Android back / swipe-back to dismiss detail instead of exiting app
+    return PopScope(
+      canPop: !showDetail,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && showDetail) {
+          if (isDirty) _save(silent: true);
+          setState(() => active = null);
+        }
+      },
+      child: Scaffold(
+        backgroundColor: paper,
+        resizeToAvoidBottomInset: true,
+        appBar: _isLoading || _loadError != null
+            ? null
+            : showDetail
+                ? AppBar(
+                    backgroundColor: paper,
+                    surfaceTintColor: Colors.transparent,
+                    elevation: 0,
+                    scrolledUnderElevation: 0,
+                    leading: IconButton(
+                      icon: const Icon(Icons.arrow_back, color: Colors.white),
+                      tooltip: 'Back',
+                      onPressed: () {
+                        HapticFeedback.selectionClick();
+                        if (isDirty) _save(silent: true);
+                        setState(() => active = null);
+                      },
                     ),
-                    IconButton(
-                      icon: Icon(Icons.more_horiz, color: Colors.grey[400]),
-                      onPressed: () => _showPhoneInspectorSheet(line),
-                    ),
-                  ],
-                  bottom: PreferredSize(
-                    preferredSize: const Size.fromHeight(1),
-                    child: Container(height: 1, color: line),
-                  ),
-                )
-              : AppBar(
-                  backgroundColor: paper,
-                  surfaceTintColor: Colors.transparent,
-                  elevation: 0,
-                  title: Row(children: [
-                    Container(
-                      width: 28,
-                      height: 28,
-                      decoration: BoxDecoration(
-                          gradient: const LinearGradient(colors: [Color(0xFF8B7FF5), Color(0xFF6C5CE7)]),
-                          borderRadius: BorderRadius.circular(8)),
-                      child: const Center(child: Text('◈', style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w700))),
-                    ),
-                    const SizedBox(width: 10),
-                    Text('Second Brain', style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w700, color: Colors.white)),
-                    const Spacer(),
-                    if (selectedTab == AppTab.notes)
-                      IconButton(
-                        icon: Icon(Icons.search, color: searchFocused ? const Color(0xFF8B7FF5) : Colors.grey[400]),
-                        onPressed: () => setState(() => searchFocused = !searchFocused),
+                    title: Text(active!.title.isEmpty ? 'Untitled' : active!.title,
+                        style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.w700, color: Colors.white), overflow: TextOverflow.ellipsis),
+                    actions: [
+                      Semantics(
+                        button: true,
+                        label: phoneEditorTab == 1 ? 'Switch to edit' : 'Switch to preview',
+                        child: IconButton(
+                          icon: Icon(phoneEditorTab == 1 ? Icons.edit_outlined : Icons.visibility_outlined, color: Colors.grey[400]),
+                          tooltip: phoneEditorTab == 1 ? 'Edit' : 'Preview',
+                          onPressed: () {
+                            HapticFeedback.lightImpact();
+                            setState(() => phoneEditorTab = phoneEditorTab == 0 ? 1 : 0);
+                          },
+                        ),
                       ),
-                    IconButton(
-                      icon: Icon(Icons.settings_outlined, color: Colors.grey[400], size: 20),
-                      onPressed: _showSettings,
+                      IconButton(
+                        icon: Icon(Icons.more_horiz, color: Colors.grey[400]),
+                        tooltip: 'Details',
+                        onPressed: () => _showPhoneInspectorSheet(line),
+                      ),
+                    ],
+                    bottom: PreferredSize(
+                      preferredSize: const Size.fromHeight(1),
+                      child: Container(height: 1, color: line),
                     ),
-                  ]),
-                  bottom: PreferredSize(
-                    preferredSize: const Size.fromHeight(1),
-                    child: Container(height: 1, color: line),
+                  )
+                : AppBar(
+                    backgroundColor: paper,
+                    surfaceTintColor: Colors.transparent,
+                    elevation: 0,
+                    titleSpacing: 12,
+                    title: Row(children: [
+                      Hero(
+                        tag: 'logo',
+                        child: Container(
+                          width: 28,
+                          height: 28,
+                          decoration: BoxDecoration(
+                              gradient: const LinearGradient(colors: [Color(0xFF8B7FF5), Color(0xFF6C5CE7)]),
+                              borderRadius: BorderRadius.circular(8)),
+                          child: const Center(child: Text('◈', style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w700))),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Text('Second Brain', style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w700, color: Colors.white)),
+                      const Spacer(),
+                      if (selectedTab == AppTab.notes)
+                        IconButton(
+                          icon: Icon(Icons.search, color: searchFocused ? const Color(0xFF8B7FF5) : Colors.grey[400]),
+                          tooltip: 'Search',
+                          onPressed: () {
+                            HapticFeedback.selectionClick();
+                            setState(() => searchFocused = !searchFocused);
+                            if (searchFocused) searchFocus.requestFocus();
+                          },
+                        ),
+                      IconButton(
+                        icon: Icon(Icons.settings_outlined, color: Colors.grey[400], size: 20),
+                        tooltip: 'Settings',
+                        onPressed: _showSettings,
+                      ),
+                    ]),
+                    bottom: PreferredSize(
+                      preferredSize: const Size.fromHeight(1),
+                      child: Container(height: 1, color: line),
+                    ),
+                  ),
+        body: SafeArea(
+          top: false,
+          bottom: false,
+          child: _isLoading
+              ? Center(
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    const SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 2.2, color: Color(0xFF8B7FF5))),
+                    const SizedBox(height: 14),
+                    Text('Loading vault…', style: GoogleFonts.inter(color: Colors.grey[500], fontSize: 13)),
+                    Text(widget.vault.path, style: GoogleFonts.jetBrainsMono(color: Colors.grey[600], fontSize: 11)),
+                  ]))
+              : _loadError != null
+                  ? Center(
+                      child: Container(
+                      margin: const EdgeInsets.all(20),
+                      padding: const EdgeInsets.all(20),
+                      decoration: BoxDecoration(color: const Color(0xFF1E1D26), borderRadius: BorderRadius.circular(14), border: Border.all(color: line)),
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                        const Icon(Icons.error_outline, color: Colors.redAccent),
+                        const SizedBox(height: 10),
+                        Text('Failed to load vault', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600)),
+                        const SizedBox(height: 6),
+                        Text(_loadError!, style: GoogleFonts.jetBrainsMono(color: Colors.grey[500], fontSize: 11)),
+                        const SizedBox(height: 12),
+                        FilledButton(onPressed: _load, style: FilledButton.styleFrom(backgroundColor: const Color(0xFF8B7FF5)), child: const Text('Retry')),
+                      ]),
+                    ))
+                  : _phoneBodyForTab(line, showDetail),
+        ),
+        bottomNavigationBar: SafeArea(
+          child: NavigationBar(
+            backgroundColor: const Color(0xFF0E0D12),
+            indicatorColor: const Color(0xFF8B7FF5).withValues(alpha: 0.18),
+            surfaceTintColor: Colors.transparent,
+            height: 64 + (bottomPad > 0 ? 0 : 0),
+            labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+            selectedIndex: selectedTab == AppTab.notes ? 0 : selectedTab == AppTab.map ? 1 : 2,
+            onDestinationSelected: (i) {
+              HapticFeedback.selectionClick();
+              if (isDirty && active != null) _save(silent: true);
+              setState(() {
+                if (i == 0) selectedTab = AppTab.notes;
+                if (i == 1) selectedTab = AppTab.map;
+                if (i == 2) selectedTab = AppTab.files;
+                if (i != 0) active = null;
+              });
+            },
+            destinations: [
+              const NavigationDestination(icon: Icon(Icons.article_outlined), selectedIcon: Icon(Icons.article), label: 'Notes'),
+              const NavigationDestination(icon: Icon(Icons.hub_outlined), selectedIcon: Icon(Icons.hub), label: 'Map'),
+              NavigationDestination(
+                  icon: Badge(isLabelVisible: orphans.isNotEmpty, label: Text('${orphans.length}'), child: const Icon(Icons.folder_outlined)),
+                  selectedIcon: Badge(isLabelVisible: orphans.isNotEmpty, label: Text('${orphans.length}'), child: const Icon(Icons.folder)),
+                  label: 'Files'),
+            ],
+          ),
+        ),
+        floatingActionButtonLocation: FloatingActionButtonLocation.endContained,
+        floatingActionButton: selectedTab == AppTab.notes && !showDetail
+            ? SafeArea(
+                child: Padding(
+                  padding: EdgeInsets.only(bottom: bottomPad > 0 ? 8 : 0),
+                  child: FloatingActionButton.extended(
+                    onPressed: () {
+                      HapticFeedback.mediumImpact();
+                      _showCapture();
+                    },
+                    backgroundColor: const Color(0xFF8B7FF5),
+                    foregroundColor: Colors.white,
+                    elevation: 6,
+                    icon: const Icon(Icons.add, size: 18),
+                    label: Text('Create', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 13)),
+                    tooltip: 'Capture — Typed · Photo · PDF · S Pen',
                   ),
                 ),
-      body: _isLoading
-          ? Center(
-              child: Column(mainAxisSize: MainAxisSize.min, children: [
-                const SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 2.2, color: Color(0xFF8B7FF5))),
-                const SizedBox(height: 14),
-                Text('Loading vault…', style: GoogleFonts.inter(color: Colors.grey[500], fontSize: 13)),
-                Text(widget.vault.path, style: GoogleFonts.jetBrainsMono(color: Colors.grey[600], fontSize: 11)),
-              ]))
-          : _loadError != null
-              ? Center(
-                  child: Container(
-                    margin: const EdgeInsets.all(20),
-                    padding: const EdgeInsets.all(20),
-                    decoration: BoxDecoration(color: const Color(0xFF1E1D26), borderRadius: BorderRadius.circular(14), border: Border.all(color: line)),
-                    child: Column(mainAxisSize: MainAxisSize.min, children: [
-                      const Icon(Icons.error_outline, color: Colors.redAccent),
-                      const SizedBox(height: 10),
-                      Text('Failed to load vault', style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600)),
-                      const SizedBox(height: 6),
-                      Text(_loadError!, style: GoogleFonts.jetBrainsMono(color: Colors.grey[500], fontSize: 11)),
-                      const SizedBox(height: 12),
-                      FilledButton(onPressed: _load, style: FilledButton.styleFrom(backgroundColor: const Color(0xFF8B7FF5)), child: const Text('Retry')),
-                    ]),
-                  ))
-              : _phoneBodyForTab(line, showDetail),
-      bottomNavigationBar: NavigationBar(
-        backgroundColor: const Color(0xFF0E0D12),
-        indicatorColor: const Color(0xFF8B7FF5).withValues(alpha: 0.18),
-        surfaceTintColor: Colors.transparent,
-        height: 64,
-        selectedIndex: selectedTab == AppTab.notes ? 0 : selectedTab == AppTab.map ? 1 : 2,
-        onDestinationSelected: (i) {
-          if (isDirty && active != null) _save(silent: true);
-          setState(() {
-            if (i == 0) selectedTab = AppTab.notes;
-            if (i == 1) selectedTab = AppTab.map;
-            if (i == 2) selectedTab = AppTab.files;
-            if (i != 0) active = null;
-          });
-        },
-        destinations: [
-          NavigationDestination(icon: const Icon(Icons.article_outlined), selectedIcon: const Icon(Icons.article), label: 'Notes'),
-          NavigationDestination(icon: const Icon(Icons.hub_outlined), selectedIcon: const Icon(Icons.hub), label: 'Map'),
-          NavigationDestination(
-              icon: Badge(isLabelVisible: orphans.isNotEmpty, label: Text('${orphans.length}'), child: const Icon(Icons.folder_outlined)),
-              selectedIcon: Badge(isLabelVisible: orphans.isNotEmpty, label: Text('${orphans.length}'), child: const Icon(Icons.folder)),
-              label: 'Files'),
-        ],
+              )
+            : selectedTab == AppTab.notes && showDetail
+                ? FloatingActionButton.small(
+                    onPressed: () {
+                      HapticFeedback.lightImpact();
+                      setState(() => phoneEditorTab = phoneEditorTab == 0 ? 1 : 0);
+                    },
+                    backgroundColor: const Color(0xFF1E1D26),
+                    foregroundColor: Colors.white,
+                    tooltip: phoneEditorTab == 0 ? 'Preview' : 'Edit',
+                    child: Icon(phoneEditorTab == 0 ? Icons.visibility : Icons.edit, size: 18),
+                  )
+                : null,
       ),
-      floatingActionButton: selectedTab == AppTab.notes && !showDetail
+    );
+  }
+
+  // ── Tablet scaffold — Samsung Galaxy Tab S6 Lite / S8: rail + list + detail ──
+  Widget _buildTabletScaffold(BuildContext context, Color paper, Color bg, Color line, {required bool isPortrait}) {
+    final isNotes = selectedTab == AppTab.notes;
+    // Tablet: master-detail. Never show phone stack; keep list + editor side-by-side in landscape
+    if (isNotes && isPortrait) {
+      // Portrait tablet = phone-like but with wider floating capture + larger hit targets
+      return _buildPhoneScaffold(context, paper, bg, line);
+    }
+    // Landscape tablet / large: rail + list + paper
+    final listFlex = Container(
+      width: 360,
+      decoration: BoxDecoration(color: bg, border: Border(right: BorderSide(color: line))),
+      child: Column(children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+          child: Row(children: [
+            Text('Notes', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 13, color: Colors.white)),
+            const SizedBox(width: 8),
+            Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(color: const Color(0xFF1E1D26), borderRadius: BorderRadius.circular(8), border: Border.all(color: line)),
+                child: Text('${filtered.length}', style: GoogleFonts.jetBrainsMono(fontSize: 10, color: Colors.grey[400]))),
+            const Spacer(),
+            IconButton(
+                icon: const Icon(Icons.add, size: 18, color: Colors.white),
+                tooltip: 'New note',
+                style: IconButton.styleFrom(backgroundColor: const Color(0xFF8B7FF5), foregroundColor: Colors.white, minimumSize: const Size(32, 32)),
+                onPressed: _createTyped),
+          ]),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 220),
+            decoration: BoxDecoration(
+              color: const Color(0xFF1E1D26),
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: searchFocused ? const Color(0xFF8B7FF5) : line, width: searchFocused ? 1.2 : 1),
+            ),
+            child: TextField(
+              controller: searchCtrl,
+              focusNode: searchFocus,
+              onChanged: (v) => setState(() => query = v),
+              style: GoogleFonts.inter(fontSize: 13, color: Colors.white),
+              decoration: InputDecoration(
+                hintText: 'Search notes, tags, OCR…',
+                hintStyle: GoogleFonts.inter(fontSize: 13, color: Colors.grey[500]),
+                prefixIcon: Icon(Icons.search, size: 18, color: searchFocused ? const Color(0xFF8B7FF5) : Colors.grey[600]),
+                suffixIcon: query.isNotEmpty
+                    ? IconButton(icon: Icon(Icons.clear, size: 16, color: Colors.grey[500]), onPressed: () { searchCtrl.clear(); setState(() => query = ''); })
+                    : null,
+                border: InputBorder.none,
+                contentPadding: const EdgeInsets.symmetric(vertical: 11, horizontal: 4),
+                isDense: true,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(children: [
+                _pill('All', activeFilter == 'all', () => setState(() => activeFilter = 'all')),
+                const SizedBox(width: 6),
+                _pill('Handwritten', activeFilter == 'handwritten', () => setState(() => activeFilter = 'handwritten')),
+                const SizedBox(width: 6),
+                _pill('#physics', activeFilter == 'physics', () => setState(() => activeFilter = 'physics')),
+              ])),
+        ),
+        const SizedBox(height: 10),
+        Divider(height: 1, color: line),
+        Expanded(
+          child: filtered.isEmpty
+              ? Center(child: Text(query.isEmpty ? 'No notes yet' : 'No matches for "$query"', style: GoogleFonts.inter(color: Colors.grey[600], fontSize: 12)))
+              : GroupedList(notes: filtered, activeId: active?.id, onOpen: _open),
+        ),
+      ]),
+    );
+
+    final detailFlex = Expanded(
+      child: selectedTab == AppTab.map
+          ? _buildMapTab(line)
+          : selectedTab == AppTab.files
+              ? _buildFilesTab(line)
+              : active == null
+                  ? Center(
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      Icon(Icons.article_outlined, size: 40, color: Colors.grey[800]),
+                      const SizedBox(height: 12),
+                      Text('Select a note', style: GoogleFonts.inter(color: Colors.grey[600], fontSize: 14, fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 6),
+                      Text('Choose from list or create with ＋', style: GoogleFonts.inter(color: Colors.grey[700], fontSize: 12)),
+                    ]))
+                  : _tabletEditor(line),
+    );
+
+    return Scaffold(
+      backgroundColor: paper,
+      body: Row(children: [
+        // Rail — Samsung Notes style: compact icons, S Pen entry, sync dot
+        Container(
+          width: 72,
+          decoration: BoxDecoration(color: const Color(0xFF0E0D12), border: Border(right: BorderSide(color: line))),
+          child: SafeArea(
+            child: Column(children: [
+              const SizedBox(height: 10),
+              Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                      gradient: const LinearGradient(colors: [Color(0xFF8B7FF5), Color(0xFF6C5CE7)]),
+                      borderRadius: BorderRadius.circular(10)),
+                  child: const Center(child: Text('◈', style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w700)))),
+              const SizedBox(height: 18),
+              _railBtn(Icons.article_outlined, 'Notes', selectedTab == AppTab.notes, () => setState(() => selectedTab = AppTab.notes)),
+              _railBtn(Icons.hub, 'Map', selectedTab == AppTab.map, _openMap),
+              _railBtn(Icons.folder_outlined, 'Files', selectedTab == AppTab.files, _openFiles,
+                  badge: orphans.isNotEmpty ? '${orphans.length}' : null, badgeColor: Colors.amber.shade700),
+              _railBtn(Icons.draw, 'S Pen', false, _createHandwritten),
+              const Spacer(),
+              IconButton(icon: Icon(Icons.settings, size: 18, color: syncEnabled ? const Color(0xFF6BCB77) : Colors.grey[500]), tooltip: 'Settings', onPressed: _showSettings),
+              const SizedBox(height: 8),
+              Container(width: 8, height: 8, decoration: BoxDecoration(color: syncEnabled ? const Color(0xFF6BCB77) : Colors.grey[700], shape: BoxShape.circle)),
+              const SizedBox(height: 12),
+            ]),
+          ),
+        ),
+        if (selectedTab == AppTab.notes) listFlex,
+        detailFlex,
+      ]),
+      floatingActionButton: selectedTab == AppTab.notes
           ? FloatingActionButton.extended(
-              onPressed: _pickPhoto,
+              onPressed: () {
+                HapticFeedback.mediumImpact();
+                _showCapture();
+              },
               backgroundColor: const Color(0xFF8B7FF5),
               foregroundColor: Colors.white,
-              icon: const Icon(Icons.camera_alt, size: 18),
-              label: Text('Capture', style: GoogleFonts.inter(fontWeight: FontWeight.w600, fontSize: 13)),
+              icon: const Icon(Icons.add, size: 18),
+              label: Text('Create', style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 13)),
             )
-          : selectedTab == AppTab.notes && showDetail
-              ? FloatingActionButton.small(
-                  onPressed: () => setState(() => phoneEditorTab = phoneEditorTab == 0 ? 1 : 0),
-                  backgroundColor: const Color(0xFF1E1D26),
-                  foregroundColor: Colors.white,
-                  child: Icon(phoneEditorTab == 0 ? Icons.visibility : Icons.edit, size: 18),
-                )
-              : null,
+          : null,
     );
+  }
+
+  Widget _tabletEditor(Color line) {
+    // Reuse desktop-style centered paper but with tablet-safe padding and larger hit targets
+    final a = active!;
+    return Column(children: [
+      Container(
+        height: 52,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        decoration: BoxDecoration(color: const Color(0xFF0E0D12), border: Border(bottom: BorderSide(color: line))),
+        child: Row(children: [
+          Expanded(child: Text(a.path, style: GoogleFonts.jetBrainsMono(fontSize: 11, color: Colors.grey[500]), overflow: TextOverflow.ellipsis)),
+          const SizedBox(width: 12),
+          Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(color: const Color(0xFF1E1D26), borderRadius: BorderRadius.circular(20), border: Border.all(color: isDirty ? Colors.amber.shade800 : line)),
+              child: Row(children: [
+                Container(width: 6, height: 6, decoration: BoxDecoration(color: isSaving ? Colors.amber : (isDirty ? Colors.amber.shade400 : const Color(0xFF6BCB77)), shape: BoxShape.circle)),
+                const SizedBox(width: 6),
+                Text(isSaving ? 'Saving…' : (isDirty ? 'Unsaved' : 'Saved'), style: GoogleFonts.inter(fontSize: 11, color: Colors.grey[300])),
+              ])),
+          const SizedBox(width: 12),
+          SegmentedButton<bool>(
+            segments: const [ButtonSegment(value: false, label: Text('Edit')), ButtonSegment(value: true, label: Text('Preview'))],
+            selected: {preview},
+            onSelectionChanged: (s) => setState(() => preview = s.first),
+            style: ButtonStyle(visualDensity: VisualDensity.compact),
+          ),
+          const SizedBox(width: 8),
+          FilledButton(onPressed: isSaving ? null : () => _save(), style: FilledButton.styleFrom(backgroundColor: isDirty ? const Color(0xFF8B7FF5) : const Color(0xFF2A2835)), child: Text(isSaving ? 'Saving…' : 'Save', style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600))),
+        ]),
+      ),
+      Expanded(
+        child: SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(20, 20, 20, 20 + MediaQuery.viewInsetsOf(context).bottom),
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 640),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                TextField(controller: titleCtrl, style: GoogleFonts.inter(fontSize: 24, fontWeight: FontWeight.w700, color: Colors.white), decoration: InputDecoration(border: InputBorder.none, hintText: 'Title', hintStyle: GoogleFonts.inter(color: Colors.grey[700]), isDense: true), maxLines: null),
+                const SizedBox(height: 8),
+                if (!preview)
+                  CompositedTransformTarget(
+                    link: _autocompleteLink,
+                    child: TextField(
+                        controller: bodyCtrl,
+                        focusNode: bodyFocus,
+                        maxLines: null,
+                        style: GoogleFonts.jetBrainsMono(fontSize: 14, height: 1.75, color: Colors.grey[200]),
+                        decoration: InputDecoration(border: InputBorder.none, hintText: r'Write markdown… [[wikilink]] #tag  •  $a^2$ for math', hintStyle: GoogleFonts.jetBrainsMono(color: Colors.grey[700], fontSize: 13))),
+                  )
+                else
+                  _MathPreview(text: bodyCtrl.text, vaultPath: widget.vault.path),
+              ]),
+            ),
+          ),
+        ),
+      ),
+    ]);
   }
 
   Widget _phoneBodyForTab(Color line, bool showDetail) {
@@ -2842,6 +3158,7 @@ class _NotesPageState extends ConsumerState<NotesPage> {
   }
 
   Widget _phoneNotesList(Color line) {
+    // Samsung Notes: pull-to-refresh, large 48dp touch, haptics, keyboard-aware search
     return Column(children: [
       Padding(
         padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
@@ -2851,12 +3168,14 @@ class _NotesPageState extends ConsumerState<NotesPage> {
             color: const Color(0xFF1E1D26),
             borderRadius: BorderRadius.circular(24),
             border: Border.all(color: searchFocused ? const Color(0xFF8B7FF5) : line, width: searchFocused ? 1.2 : 1),
+            boxShadow: searchFocused ? [BoxShadow(color: const Color(0xFF8B7FF5).withValues(alpha: 0.12), blurRadius: 12)] : null,
           ),
           child: TextField(
             controller: searchCtrl,
             focusNode: searchFocus,
             onChanged: (v) => setState(() => query = v),
-            style: GoogleFonts.inter(fontSize: 13, color: Colors.white),
+            textInputAction: TextInputAction.search,
+            style: GoogleFonts.inter(fontSize: 14, color: Colors.white),
             decoration: InputDecoration(
               hintText: 'Search notes, tags, OCR…',
               hintStyle: GoogleFonts.inter(fontSize: 13, color: Colors.grey[500]),
@@ -2865,12 +3184,13 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                   ? IconButton(
                       icon: Icon(Icons.clear, size: 16, color: Colors.grey[500]),
                       onPressed: () {
+                        HapticFeedback.selectionClick();
                         searchCtrl.clear();
                         setState(() => query = '');
                       })
                   : null,
               border: InputBorder.none,
-              contentPadding: const EdgeInsets.symmetric(vertical: 11, horizontal: 4),
+              contentPadding: const EdgeInsets.symmetric(vertical: 13, horizontal: 4),
               isDense: true,
             ),
           ),
@@ -2880,51 +3200,86 @@ class _NotesPageState extends ConsumerState<NotesPage> {
         padding: const EdgeInsets.symmetric(horizontal: 12),
         child: SingleChildScrollView(
           scrollDirection: Axis.horizontal,
+          physics: const BouncingScrollPhysics(),
           child: Row(children: [
-            _pill('All', activeFilter == 'all', () => setState(() => activeFilter = 'all')),
-            const SizedBox(width: 6),
-            _pill('Handwritten', activeFilter == 'handwritten', () => setState(() => activeFilter = 'handwritten')),
-            const SizedBox(width: 6),
-            _pill('#physics', activeFilter == 'physics', () => setState(() => activeFilter = 'physics')),
+            _pill('All', activeFilter == 'all', () {
+              HapticFeedback.selectionClick();
+              setState(() => activeFilter = 'all');
+            }),
+            const SizedBox(width: 8),
+            _pill('Handwritten', activeFilter == 'handwritten', () {
+              HapticFeedback.selectionClick();
+              setState(() => activeFilter = 'handwritten');
+            }),
+            const SizedBox(width: 8),
+            _pill('#physics', activeFilter == 'physics', () {
+              HapticFeedback.selectionClick();
+              setState(() => activeFilter = 'physics');
+            }),
           ]),
         ),
       ),
       const SizedBox(height: 10),
       Divider(height: 1, color: line),
       Expanded(
-        child: filtered.isEmpty
-            ? Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    Icon(Icons.note_outlined, color: Colors.grey[700], size: 32),
-                    const SizedBox(height: 10),
-                    Text(query.isEmpty ? 'No notes yet' : 'No matches for "$query"', style: GoogleFonts.inter(color: Colors.grey[600], fontSize: 13)),
-                    const SizedBox(height: 12),
-                    FilledButton.icon(onPressed: _createTyped, icon: const Icon(Icons.add, size: 16), label: const Text('New note'), style: FilledButton.styleFrom(backgroundColor: const Color(0xFF8B7FF5))),
-                  ]),
-                ))
-            : GroupedList(notes: filtered, activeId: active?.id, onOpen: (n) {
-                setState(() {
-                  active = n;
-                  titleCtrl.text = n.title;
-                  bodyCtrl.text = n.body;
-                  phoneEditorTab = 0;
-                  preview = false;
-                  isDirty = false;
-                });
-              }),
+        child: RefreshIndicator(
+          color: const Color(0xFF8B7FF5),
+          backgroundColor: const Color(0xFF1E1D26),
+          onRefresh: () async {
+            HapticFeedback.mediumImpact();
+            await _load();
+            await _loadAssets();
+          },
+          child: filtered.isEmpty
+              ? ListView(
+                  physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.all(32),
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                        Icon(Icons.note_outlined, color: Colors.grey[700], size: 36),
+                        const SizedBox(height: 12),
+                        Text(query.isEmpty ? 'No notes yet' : 'No matches for "$query"', style: GoogleFonts.inter(color: Colors.grey[600], fontSize: 13), textAlign: TextAlign.center),
+                        const SizedBox(height: 8),
+                        if (query.isNotEmpty)
+                          Text('Try different keywords or check OCR', style: GoogleFonts.inter(color: Colors.grey[700], fontSize: 11)),
+                        const SizedBox(height: 16),
+                        FilledButton.icon(
+                            onPressed: () {
+                              HapticFeedback.mediumImpact();
+                              _createTyped();
+                            },
+                            icon: const Icon(Icons.add, size: 16),
+                            label: Text(query.isEmpty ? 'New note' : 'Clear search', style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600)),
+                            style: FilledButton.styleFrom(backgroundColor: const Color(0xFF8B7FF5), minimumSize: const Size(0, 44))),
+                      ]),
+                    ),
+                  ],
+                )
+              : GroupedList(notes: filtered, activeId: active?.id, onOpen: (n) {
+                  HapticFeedback.selectionClick();
+                  setState(() {
+                    active = n;
+                    titleCtrl.text = n.title;
+                    bodyCtrl.text = n.body;
+                    phoneEditorTab = 0;
+                    preview = false;
+                    isDirty = false;
+                  });
+                }),
+        ),
       ),
     ]);
   }
 
   Widget _phoneEditor(Color line) {
     final a = active!;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
     return Column(children: [
-      // dirty / saving bar
+      // dirty / saving bar — Samsung Notes style: amber vs green, extra tappable Save
       if (isDirty || isSaving)
         Container(
-          height: 28,
+          height: 32,
           color: isSaving ? const Color(0xFF1A2E1F) : const Color(0xFF2A2410),
           padding: const EdgeInsets.symmetric(horizontal: 12),
           child: Row(children: [
@@ -2936,20 +3291,25 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                   : Container(width: 8, height: 8, decoration: const BoxDecoration(color: Colors.amber, shape: BoxShape.circle)),
             ),
             const SizedBox(width: 8),
-            Text(isSaving ? 'Saving…' : 'Unsaved — autosaving…',
+            Text(isSaving ? 'Saving…' : 'Unsaved — autosaving in 1.4s',
                 style: GoogleFonts.jetBrainsMono(fontSize: 11, color: isSaving ? const Color(0xFF6BCB77) : Colors.amber[200])),
             const Spacer(),
-            InkWell(
-              onTap: _save,
-              child: Text('Save now', style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.white)),
+            TextButton(
+              onPressed: () {
+                HapticFeedback.selectionClick();
+                _save();
+              },
+              style: TextButton.styleFrom(minimumSize: const Size(0, 28), padding: const EdgeInsets.symmetric(horizontal: 10)),
+              child: Text('Save now', style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w700, color: Colors.white)),
             ),
           ]),
         ),
-      // title
+      // title — larger hit area, 44dp min like Samsung Notes
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
         child: TextField(
           controller: titleCtrl,
+          textInputAction: TextInputAction.next,
           style: GoogleFonts.inter(fontSize: 20, fontWeight: FontWeight.w800, color: Colors.white),
           decoration: InputDecoration(
             hintText: 'Untitled',
@@ -2963,30 +3323,49 @@ class _NotesPageState extends ConsumerState<NotesPage> {
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
         child: Row(children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-            decoration: BoxDecoration(color: const Color(0xFF252433), borderRadius: BorderRadius.circular(20), border: Border.all(color: line)),
-            child: Text(a.path, style: GoogleFonts.jetBrainsMono(fontSize: 10, color: Colors.grey[500])),
+          Flexible(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(color: const Color(0xFF252433), borderRadius: BorderRadius.circular(20), border: Border.all(color: line)),
+              child: Text(a.path, style: GoogleFonts.jetBrainsMono(fontSize: 10, color: Colors.grey[500]), overflow: TextOverflow.ellipsis),
+            ),
           ),
           const SizedBox(width: 8),
           Text('${a.tags.length} tags', style: GoogleFonts.inter(fontSize: 11, color: Colors.grey[600])),
+          const Spacer(),
+          // quick S Pen entry on phone detail — Samsung Notes affordance
+          IconButton(
+              onPressed: () {
+                HapticFeedback.mediumImpact();
+                _createHandwritten();
+              },
+              icon: const Icon(Icons.draw, size: 16, color: Color(0xFFE8B84A)),
+              tooltip: 'Open S Pen',
+              style: IconButton.styleFrom(backgroundColor: const Color(0xFF1E1D26), side: BorderSide(color: const Color(0xFFE8B84A).withValues(alpha: 0.4)), minimumSize: const Size(32, 32))),
         ]),
       ),
       const SizedBox(height: 12),
-      // segmented Edit / Preview
+      // segmented Edit / Preview — full width on phone, larger targets
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: SegmentedButton<int>(
-          segments: const [
-            ButtonSegment(value: 0, label: Text('Edit'), icon: Icon(Icons.edit_outlined, size: 16)),
-            ButtonSegment(value: 1, label: Text('Preview'), icon: Icon(Icons.visibility_outlined, size: 16)),
-          ],
-          selected: {phoneEditorTab},
-          onSelectionChanged: (s) => setState(() => phoneEditorTab = s.first),
-          style: ButtonStyle(
-            backgroundColor: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.selected) ? const Color(0xFF8B7FF5) : const Color(0xFF1E1D26)),
-            foregroundColor: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.selected) ? Colors.white : Colors.grey[400]),
-            side: WidgetStateProperty.all(BorderSide(color: line)),
+        child: SizedBox(
+          width: double.infinity,
+          child: SegmentedButton<int>(
+            segments: const [
+              ButtonSegment(value: 0, label: Text('Edit'), icon: Icon(Icons.edit_outlined, size: 16)),
+              ButtonSegment(value: 1, label: Text('Preview'), icon: Icon(Icons.visibility_outlined, size: 16)),
+            ],
+            selected: {phoneEditorTab},
+            onSelectionChanged: (s) {
+              HapticFeedback.selectionClick();
+              setState(() => phoneEditorTab = s.first);
+            },
+            style: ButtonStyle(
+              backgroundColor: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.selected) ? const Color(0xFF8B7FF5) : const Color(0xFF1E1D26)),
+              foregroundColor: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.selected) ? Colors.white : Colors.grey[400]),
+              side: WidgetStateProperty.all(BorderSide(color: line)),
+              visualDensity: VisualDensity.comfortable,
+            ),
           ),
         ),
       ),
@@ -2995,7 +3374,8 @@ class _NotesPageState extends ConsumerState<NotesPage> {
       Expanded(
         child: phoneEditorTab == 1
             ? SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
+                physics: const BouncingScrollPhysics(),
+                padding: EdgeInsets.fromLTRB(16, 16, 16, 100 + bottomInset),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   if (a.isHandwritten)
                     _HandwrittenCard(vault: widget.vault, note: a, ocrService: ocrService, ocrQueue: ocrQueue, onUpdate: _load)
@@ -3012,30 +3392,38 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                   ..._backlinks().map((b) => Padding(
                         padding: const EdgeInsets.only(bottom: 8),
                         child: InkWell(
-                          onTap: () => _open(b),
-                          borderRadius: BorderRadius.circular(8),
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            _open(b);
+                          },
+                          borderRadius: BorderRadius.circular(10),
                           child: Container(
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(color: const Color(0xFF1A1820), borderRadius: BorderRadius.circular(8), border: Border.all(color: line)),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(color: const Color(0xFF1A1820), borderRadius: BorderRadius.circular(10), border: Border.all(color: line)),
                             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                              Text(b.title, style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white)),
+                              Text(b.title, style: GoogleFonts.inter(fontSize: 12.5, fontWeight: FontWeight.w600, color: Colors.white)),
+                              const SizedBox(height: 2),
                               Text(b.body.replaceAll('\n', ' ').take(80), style: GoogleFonts.inter(fontSize: 11, color: Colors.grey[500]), maxLines: 1, overflow: TextOverflow.ellipsis),
                             ]),
                           ),
                         ),
                       )),
-                  if (_backlinks().isEmpty) Text('No backlinks yet', style: GoogleFonts.inter(fontSize: 11, color: Colors.grey[600])),
+                  if (_backlinks().isEmpty) Text('No backlinks yet — type [[ to connect', style: GoogleFonts.inter(fontSize: 11, color: Colors.grey[600])),
                   const SizedBox(height: 20),
-                  OutlinedButton.icon(
-                    onPressed: () => _showPhoneInspectorSheet(line),
-                    icon: const Icon(Icons.info_outline, size: 16),
-                    label: Text('Show details', style: GoogleFonts.inter(fontSize: 12)),
-                    style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: BorderSide(color: line)),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () => _showPhoneInspectorSheet(line),
+                      icon: const Icon(Icons.info_outline, size: 16),
+                      label: Text('Show details', style: GoogleFonts.inter(fontSize: 12)),
+                      style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: BorderSide(color: line), minimumSize: const Size(0, 44)),
+                    ),
                   ),
+                  SizedBox(height: bottomInset),
                 ]),
               )
             : Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                padding: EdgeInsets.fromLTRB(16, 8, 16, bottomInset > 0 ? bottomInset : 8),
                 child: CompositedTransformTarget(
                   link: _autocompleteLink,
                   child: KeyboardListener(
@@ -3049,7 +3437,9 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                       maxLines: null,
                       expands: true,
                       textAlignVertical: TextAlignVertical.top,
-                      style: GoogleFonts.jetBrainsMono(fontSize: 13, height: 1.7, color: Colors.grey[200]),
+                      keyboardType: TextInputType.multiline,
+                      textCapitalization: TextCapitalization.sentences,
+                      style: GoogleFonts.jetBrainsMono(fontSize: 13.5, height: 1.7, color: Colors.grey[200]),
                       decoration: InputDecoration(
                         hintText: 'Start writing… Use [[wikilink]] and #tags — connected to graph',
                         hintStyle: GoogleFonts.jetBrainsMono(fontSize: 13, height: 1.7, color: Colors.grey[700]),

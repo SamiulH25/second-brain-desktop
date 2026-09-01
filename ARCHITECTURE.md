@@ -202,7 +202,15 @@ second-brain/
 
 **Desktop (Linux):** sidebar (search + filter pills + notes grouped by date) + 640px paper column. Header is breadcrumb + Preview toggle + save dot. Handwritten figure inline. Single "Connections" footer (outgoing + backlinks merged). `⌘K` palette for nav. Graph via `⌘G` overlay, Files via sidebar link.
 
-**Mobile (Android):** bottom nav 4 items + centered FAB for capture. Same paper, full-bleed. Sheets for capture/graph/files.
+**Mobile (Android — Samsung Notes perfection):**
+
+- **Breakpoints:** phone `<600dp` → stack (list→detail) + bottom `NavigationBar` (64dp) + FAB `Create`; tablet `600-900dp` landscape → rail `72dp` + `360dp` list + paper; portrait tablet falls back to phone stack; foldable inner `≥840dp` as tablet. Implemented in `lib/shared/responsive.dart:6` (`AdaptiveLayout.phone/tabletPortrait/tabletLandscape/desktop`, `isFoldableInner`, `bottomInset`).
+- **Edge-to-edge:** `SystemChrome.edgeToEdge` + transparent `systemNavigationBar`/`statusBar` in `app/lib/main.dart:13` for One UI gesture nav; all scaffolds use `SafeArea(top:false)` + `viewInsets` keyboard handling, `PopScope` back dismisses detail not app.
+- **Notes:** `GroupedList` 72dp min on phone, `BouncingScrollPhysics`, pull-to-refresh, `FTS5` search + filter pills scrollable with haptics, `Edit|Preview` full-width `SegmentedButton`, dirty `Unsaved · Autosaving…` bar 32dp.
+- **Files:** `FilesPage` grid on tablet (3-col <900, 4-col ≥900) vs list on phone, 44dp thumbs, orphan amber border, `Reveal in note`. In `NotesPage._buildFilesTab` same responsive `GridView.builder` + `RefreshIndicator`.
+- **Map:** `GraphPage` top toolbar is `SingleChildScrollView` horizontal (no overflow on 360dp), larger `14dp` base nodes on phone, hit pad `+14dp`, `36dp` zoom buttons.
+- **Capture FAB:** `FloatingActionButton.extended` `Create` → sheet Typed/Photo/PDF/**S Pen** (haptics), not just photo.
+- **Handwritten (S Pen):** canonical `840×1188` A4 vector `assets/*.ink.json`, display scale `fit = (avail/840).clamp(0.45,1)` via `InteractiveViewer` `0.3-4×` + `TransformationController` fit-to-width on open. Tools `44dp` (pen/eraser), colors `black/blue/red/green/purple`, thickness `1.6-7pt`, templates `plain/ruled/dotted/grid` (`_TemplatePainter`), stroke coalesce `1.0 stylus/1.8 finger`, path-erase (swipe), palm rejection `400ms` window + `stylusActive`, pressure `0.08-1.0` with fallback, hover cursor preview, `RepaintBoundary` + `scheduleFrameCallback`, PNG export ≥840w for OCR (`scale = 840/w` if needed), `800ms` debounced vault writes, undo/redo `40` history.
 
 **Prototype note:** `prototype/` is exploratory, not spec. Flutter will use Material 3 / Yaru theming, not Tailwind. See `docs/IMPLEMENTATION_PLAN.md` for build order.
 
