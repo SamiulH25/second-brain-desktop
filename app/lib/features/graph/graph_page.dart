@@ -61,8 +61,9 @@ class _GraphPageState extends State<GraphPage>
     }
     final rnd = Random(42);
     final filtered = _filteredNotes();
-    // Adaptive initial layout: Samsung Notes style — compact on phone
-    final isPhone = context.mounted ? MediaQuery.sizeOf(context).width < 600 : false;
+    // Adaptive initial layout: Samsung Notes style — compact on phone (safe for initState)
+    final w = MediaQuery.maybeSizeOf(context)?.width ?? WidgetsBinding.instance.platformDispatcher.views.first.physicalSize.width / WidgetsBinding.instance.platformDispatcher.views.first.devicePixelRatio;
+    final isPhone = w < 600;
     nodes = filtered.asMap().entries.map((e) {
       final n = e.value;
       final i = e.key;
@@ -246,10 +247,14 @@ class _GraphPageState extends State<GraphPage>
       );
     }
 
-    final content = Expanded(
-      child: LayoutBuilder(builder: (context, constraints) {
-        final size = Size(constraints.maxWidth, constraints.maxHeight);
+    final graphCanvas = LayoutBuilder(builder: (context, constraints) {
+        // Handle both expanded (inside Column) and direct Scaffold body: use available size or screen size as fallback
+        final cw = constraints.maxWidth.isFinite && constraints.maxWidth > 0 ? constraints.maxWidth : MediaQuery.sizeOf(context).width;
+        final ch = constraints.maxHeight.isFinite && constraints.maxHeight > 0 ? constraints.maxHeight : MediaQuery.sizeOf(context).height - 120;
+        final size = Size(cw, ch);
         return Container(
+          width: cw,
+          height: ch,
           decoration: BoxDecoration(
             gradient: const LinearGradient(
                 begin: Alignment.topCenter,
@@ -458,10 +463,9 @@ class _GraphPageState extends State<GraphPage>
             ),
           ]),
         );
-      }),
-    );
+      });
 
-    if (!widget.showHeader) return content;
+    if (!widget.showHeader) return graphCanvas;
 
     return Column(children: [
       Padding(
@@ -501,7 +505,7 @@ class _GraphPageState extends State<GraphPage>
               tooltip: 'Close'),
         ]),
       ),
-      content,
+      Expanded(child: graphCanvas),
     ]);
   }
 

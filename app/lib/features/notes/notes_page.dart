@@ -2779,8 +2779,9 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                     surfaceTintColor: Colors.transparent,
                     elevation: 0,
                     scrolledUnderElevation: 0,
+                    toolbarHeight: 48,
                     leading: IconButton(
-                      icon: const Icon(Icons.arrow_back, color: Colors.white),
+                      icon: const Icon(Icons.arrow_back, color: Colors.white, size: 20),
                       tooltip: 'Back',
                       onPressed: () {
                         HapticFeedback.selectionClick();
@@ -2789,13 +2790,13 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                       },
                     ),
                     title: Text(active!.title.isEmpty ? 'Untitled' : active!.title,
-                        style: GoogleFonts.inter(fontSize: 16, fontWeight: FontWeight.w700, color: Colors.white), overflow: TextOverflow.ellipsis),
+                        style: GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w700, color: Colors.white), overflow: TextOverflow.ellipsis),
                     actions: [
                       Semantics(
                         button: true,
                         label: phoneEditorTab == 1 ? 'Switch to edit' : 'Switch to preview',
                         child: IconButton(
-                          icon: Icon(phoneEditorTab == 1 ? Icons.edit_outlined : Icons.visibility_outlined, color: Colors.grey[400]),
+                          icon: Icon(phoneEditorTab == 1 ? Icons.edit_outlined : Icons.visibility_outlined, color: Colors.grey[400], size: 20),
                           tooltip: phoneEditorTab == 1 ? 'Edit' : 'Preview',
                           onPressed: () {
                             HapticFeedback.lightImpact();
@@ -2804,7 +2805,7 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                         ),
                       ),
                       IconButton(
-                        icon: Icon(Icons.more_horiz, color: Colors.grey[400]),
+                        icon: Icon(Icons.more_horiz, color: Colors.grey[400], size: 20),
                         tooltip: 'Details',
                         onPressed: () => _showPhoneInspectorSheet(line),
                       ),
@@ -3299,85 +3300,91 @@ class _NotesPageState extends ConsumerState<NotesPage> {
   Widget _phoneEditor(Color line) {
     final a = active!;
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final keyboardVisible = bottomInset > 80;
     return Column(children: [
-      // dirty / saving bar — Samsung Notes style: amber vs green, extra tappable Save
+      // compact dirty bar — 22dp, not 32, so writing area not hidden
       if (isDirty || isSaving)
         Container(
-          height: 32,
+          height: 22,
           color: isSaving ? const Color(0xFF1A2E1F) : const Color(0xFF2A2410),
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
           child: Row(children: [
             SizedBox(
-              width: 12,
-              height: 12,
+              width: 10,
+              height: 10,
               child: isSaving
-                  ? const CircularProgressIndicator(strokeWidth: 1.6, color: Color(0xFF6BCB77))
-                  : Container(width: 8, height: 8, decoration: const BoxDecoration(color: Colors.amber, shape: BoxShape.circle)),
+                  ? const CircularProgressIndicator(strokeWidth: 1.4, color: Color(0xFF6BCB77))
+                  : Container(width: 6, height: 6, decoration: const BoxDecoration(color: Colors.amber, shape: BoxShape.circle)),
             ),
-            const SizedBox(width: 8),
-            Text(isSaving ? 'Saving…' : 'Unsaved — autosaving in 1.4s',
-                style: GoogleFonts.jetBrainsMono(fontSize: 11, color: isSaving ? const Color(0xFF6BCB77) : Colors.amber[200])),
+            const SizedBox(width: 6),
+            Text(isSaving ? 'Saving…' : 'Unsaved',
+                style: GoogleFonts.jetBrainsMono(fontSize: 10, color: isSaving ? const Color(0xFF6BCB77) : Colors.amber[200])),
             const Spacer(),
-            TextButton(
-              onPressed: () {
+            InkWell(
+              onTap: () {
                 HapticFeedback.selectionClick();
                 _save();
               },
-              style: TextButton.styleFrom(minimumSize: const Size(0, 28), padding: const EdgeInsets.symmetric(horizontal: 10)),
-              child: Text('Save now', style: GoogleFonts.inter(fontSize: 11, fontWeight: FontWeight.w700, color: Colors.white)),
+              borderRadius: BorderRadius.circular(8),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                child: Text('Save', style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w700, color: Colors.white)),
+              ),
             ),
           ]),
         ),
-      // title — larger hit area, 44dp min like Samsung Notes
+      // title — compact 18pt, 8+4 padding (was 20pt / 14+6) to reclaim  ~18px
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
         child: TextField(
           controller: titleCtrl,
           textInputAction: TextInputAction.next,
-          style: GoogleFonts.inter(fontSize: 20, fontWeight: FontWeight.w800, color: Colors.white),
+          style: GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w800, color: Colors.white, height: 1.2),
           decoration: InputDecoration(
             hintText: 'Untitled',
-            hintStyle: GoogleFonts.inter(fontSize: 20, fontWeight: FontWeight.w800, color: Colors.grey[700]),
+            hintStyle: GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w800, color: Colors.grey[700]),
             border: InputBorder.none,
             isDense: true,
             contentPadding: EdgeInsets.zero,
           ),
         ),
       ),
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: Row(children: [
-          Flexible(
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(color: const Color(0xFF252433), borderRadius: BorderRadius.circular(20), border: Border.all(color: line)),
-              child: Text(a.path, style: GoogleFonts.jetBrainsMono(fontSize: 10, color: Colors.grey[500]), overflow: TextOverflow.ellipsis),
+      // path/tags row — hidden when keyboard visible to give writing space (Samsung Notes behavior)
+      if (!keyboardVisible)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(children: [
+            Flexible(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                decoration: BoxDecoration(color: const Color(0xFF252433), borderRadius: BorderRadius.circular(20), border: Border.all(color: line)),
+                child: Text(a.path, style: GoogleFonts.jetBrainsMono(fontSize: 9, color: Colors.grey[500]), overflow: TextOverflow.ellipsis),
+              ),
             ),
-          ),
-          const SizedBox(width: 8),
-          Text('${a.tags.length} tags', style: GoogleFonts.inter(fontSize: 11, color: Colors.grey[600])),
-          const Spacer(),
-          // quick S Pen entry on phone detail — Samsung Notes affordance
-          IconButton(
-              onPressed: () {
-                HapticFeedback.mediumImpact();
-                _createHandwritten();
-              },
-              icon: const Icon(Icons.draw, size: 16, color: Color(0xFFE8B84A)),
-              tooltip: 'Open S Pen',
-              style: IconButton.styleFrom(backgroundColor: const Color(0xFF1E1D26), side: BorderSide(color: const Color(0xFFE8B84A).withValues(alpha: 0.4)), minimumSize: const Size(32, 32))),
-        ]),
-      ),
-      const SizedBox(height: 12),
-      // segmented Edit / Preview — full width on phone, larger targets
+            const SizedBox(width: 6),
+            Text('${a.tags.length} tags', style: GoogleFonts.inter(fontSize: 10, color: Colors.grey[600])),
+            const Spacer(),
+            IconButton(
+                onPressed: () {
+                  HapticFeedback.mediumImpact();
+                  _createHandwritten();
+                },
+                icon: const Icon(Icons.draw, size: 14, color: Color(0xFFE8B84A)),
+                tooltip: 'Open S Pen',
+                style: IconButton.styleFrom(backgroundColor: const Color(0xFF1E1D26), side: BorderSide(color: const Color(0xFFE8B84A).withValues(alpha: 0.4)), minimumSize: const Size(28, 28), tapTargetSize: MaterialTapTargetSize.shrinkWrap)),
+          ]),
+        ),
+      SizedBox(height: keyboardVisible ? 6 : 8),
+      // segmented Edit / Preview — compact 36dp, visualDensity compact
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
         child: SizedBox(
           width: double.infinity,
+          height: 36,
           child: SegmentedButton<int>(
             segments: const [
-              ButtonSegment(value: 0, label: Text('Edit'), icon: Icon(Icons.edit_outlined, size: 16)),
-              ButtonSegment(value: 1, label: Text('Preview'), icon: Icon(Icons.visibility_outlined, size: 16)),
+              ButtonSegment(value: 0, label: Text('Edit', style: TextStyle(fontSize: 12)), icon: Icon(Icons.edit_outlined, size: 14)),
+              ButtonSegment(value: 1, label: Text('Preview', style: TextStyle(fontSize: 12)), icon: Icon(Icons.visibility_outlined, size: 14)),
             ],
             selected: {phoneEditorTab},
             onSelectionChanged: (s) {
@@ -3388,12 +3395,13 @@ class _NotesPageState extends ConsumerState<NotesPage> {
               backgroundColor: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.selected) ? const Color(0xFF8B7FF5) : const Color(0xFF1E1D26)),
               foregroundColor: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.selected) ? Colors.white : Colors.grey[400]),
               side: WidgetStateProperty.all(BorderSide(color: line)),
-              visualDensity: VisualDensity.comfortable,
+              visualDensity: VisualDensity.compact,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
           ),
         ),
       ),
-      const SizedBox(height: 10),
+      const SizedBox(height: 6),
       Divider(height: 1, color: line),
       Expanded(
         child: phoneEditorTab == 1
