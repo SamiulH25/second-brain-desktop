@@ -13,6 +13,8 @@ import 'package:window_manager/window_manager.dart';
 
 import '../../core/config/vault_config.dart';
 import '../../core/db/app_db.dart';
+import '../../core/db/vault_indexer.dart';
+import '../../core/vault/git.dart';
 import '../../core/vault/vault.dart';
 import '../../core/ocr/ocr.dart';
 import '../../core/ocr/ocr_queue.dart';
@@ -23,6 +25,8 @@ import '../graph/graph_page.dart';
 import '../ink/handwritten_note_page.dart';
 import '../sync/pairing_page.dart';
 import 'widgets/grouped_list.dart';
+import 'widgets/inspector.dart';
+import 'widgets/note_paper.dart';
 enum AppTab { notes, map, files }
 
 class NotesPage extends ConsumerStatefulWidget {
@@ -64,6 +68,12 @@ class _NotesPageState extends ConsumerState<NotesPage> {
   bool isSaving = false;
   Timer? autosaveTimer;
   double sidebarWidth = 300;
+  // Drift + Git wiring (bucket 1)
+  AppDb? appDb;
+  VaultIndexer? indexer;
+  VaultGit? vaultGit;
+  Timer? _ftsDebounce;
+  List<VaultNote>? _ftsResults; // null = no FTS filter, else filtered list
   int selectedAutocompleteIndex = 0;
   List<VaultNote> wikiCandidates = [];
   List<String> tagCandidates = [];
@@ -85,12 +95,65 @@ class _NotesPageState extends ConsumerState<NotesPage> {
     _initWatcher();
     _initOcr();
     _initSync();
+    _initDbAndGit();
     titleCtrl.addListener(_onDirty);
     bodyCtrl.addListener(_onBodyChangedCombined);
     searchFocus.addListener(
         () => setState(() => searchFocused = searchFocus.hasFocus));
     bodyFocus.addListener(() {
       if (!bodyFocus.hasFocus) _hideAutocomplete();
+    });
+    searchCtrl.addListener(_onQueryChanged);
+  }
+
+  Future<void> _initDbAndGit() async {
+    try {
+      appDb = AppDb();
+      indexer = VaultIndexer(db: appDb!, vault: widget.vault);
+      // initial sync with OCR cache (may be empty initially)
+      await indexer!.syncFromVault(ocrByPath: ocrTextCache);
+      await indexer!.startWatching(ocrByPath: () => ocrTextCache);
+    } catch (_) {}
+    try {
+      vaultGit = VaultGit(widget.vault.path);
+      await vaultGit!.ensureInit();
+      final enabled = await VaultConfig.getGitAutoCommit();
+      if (!enabled) vaultGit = null;
+    } catch (_) {}
+  }
+
+  void _onQueryChanged() {
+    final q = searchCtrl.text;
+    query = q;
+    _ftsDebounce?.cancel();
+    if (q.trim().isEmpty) {
+      setState(() => _ftsResults = null);
+      return;
+    }
+    _ftsDebounce = Timer(const Duration(milliseconds: 220), () async {
+      if (appDb == null) return;
+      try {
+        final res = await appDb!.searchFts(q);
+        // map FTS Note (drift) paths back to VaultNote via current notes
+        final pathSet = res.map((e) => e.path).toSet();
+        final mapped = notes.where((n) => pathSet.contains(n.path)).toList();
+        // preserve FTS rank order
+        final rank = {for (int i = 0; i < res.length; i++) res[i].path: i};
+        mapped.sort((a, b) => (rank[a.path] ?? 999).compareTo(rank[b.path] ?? 999));
+        // fallback to linear if FTS returned empty but linear would match (e.g., substring)
+        List<VaultNote> finalList = mapped;
+        if (mapped.isEmpty) {
+          final lower = q.toLowerCase();
+          finalList = notes.where((n) {
+            final ocrForNote = n.assetRefs.map((r) => ocrTextCache[r] ?? '').join(' ');
+            final hay = (n.title + n.body + n.tags.join(' ') + ' $ocrForNote').toLowerCase();
+            return hay.contains(lower);
+          }).toList();
+        }
+        if (mounted) setState(() => _ftsResults = finalList);
+      } catch (_) {
+        if (mounted) setState(() => _ftsResults = null);
+      }
     });
   }
 
@@ -102,8 +165,12 @@ class _NotesPageState extends ConsumerState<NotesPage> {
   @override
   void dispose() {
     autosaveTimer?.cancel();
+    _ftsDebounce?.cancel();
     watchSub?.cancel();
     autocompleteOverlay?.remove();
+    indexer?.stop();
+    vaultGit?.dispose();
+    searchCtrl.removeListener(_onQueryChanged);
     searchCtrl.dispose();
     searchFocus.dispose();
     titleCtrl.dispose();
@@ -146,15 +213,17 @@ class _NotesPageState extends ConsumerState<NotesPage> {
   }
   Future<void> _initSync() async {
     try {
-      final db = AppDb();
+      // Reuse appDb if already created in _initDbAndGit to avoid two DB instances
+      final db = appDb ?? AppDb();
+      appDb ??= db;
       syncService = SyncService(vault: widget.vault, db: db);
       final paired = await syncService!.isPaired();
       if (mounted) setState(() => syncEnabled = paired);
       if (paired) {
         syncStatus = 'Paired';
-        // opportunistic pull without blocking UI
+        // start polling + WS (bucket 3)
         // ignore: unawaited_futures
-        syncService!.pull().catchError((_) {});
+        syncService!.startPolling().catchError((_) {});
       } else {
         syncStatus = 'Offline — sync off';
       }
@@ -166,11 +235,18 @@ class _NotesPageState extends ConsumerState<NotesPage> {
 
   void _openPairing() async {
     if (syncService == null) {
-      final db = AppDb();
+      final db = appDb ?? AppDb();
+      appDb ??= db;
       syncService = SyncService(vault: widget.vault, db: db);
     }
     await Navigator.push(context, MaterialPageRoute(builder: (_) => PairingPage(sync: syncService!)));
     final paired = await syncService!.isPaired();
+    if (paired) {
+      // ignore: unawaited_futures
+      syncService!.startPolling().catchError((_) {});
+    } else {
+      await syncService!.disconnect();
+    }
     if (mounted) setState(() {
       syncEnabled = paired;
       syncStatus = paired ? 'Paired' : 'Offline — sync off';
@@ -278,24 +354,29 @@ class _NotesPageState extends ConsumerState<NotesPage> {
   }
 
   List<VaultNote> get filtered {
-    Iterable<VaultNote> f = notes;
-    if (query.isNotEmpty) {
+    // FTS path: when query active and FTS has results, use ranked FTS; else linear fallback
+    Iterable<VaultNote> base;
+    if (query.isNotEmpty && _ftsResults != null) {
+      base = _ftsResults!;
+    } else if (query.isNotEmpty) {
       final q = query.toLowerCase();
-      f = f.where((n) {
+      base = notes.where((n) {
         final ocrForNote = n.assetRefs.map((r) => ocrTextCache[r] ?? ocrSidecarCache[r]?.text ?? '').join(' ');
         final hay = (n.title + n.body + n.tags.join(' ') + (n.frontmatter['source']?.toString() ?? '') + ' $ocrForNote').toLowerCase();
         return hay.contains(q);
       });
+    } else {
+      base = notes;
     }
     if (activeFilter == 'handwritten') {
-      f = f.where((n) => n.isHandwritten);
+      base = base.where((n) => n.isHandwritten);
     } else if (activeFilter == 'physics') {
-      f = f.where((n) =>
+      base = base.where((n) =>
           n.tags.contains('physics') ||
           n.tags.contains('kinematics') ||
           n.path.contains('physics'));
     }
-    return f.toList();
+    return base.toList();
   }
 
   void _open(VaultNote n) async {
@@ -320,6 +401,17 @@ class _NotesPageState extends ConsumerState<NotesPage> {
     try {
       await widget.vault.updateNote(active!,
           newTitle: titleCtrl.text, newBody: bodyCtrl.text);
+      // git + indexer + sync hooks (bucket 1+3)
+      try {
+        vaultGit?.scheduleCommit('update ${active!.path}');
+        // update indexer with latest OCR cache
+        indexer?.syncFromVault(ocrByPath: ocrTextCache);
+        // opportunistic push if paired
+        if (syncService != null && await syncService!.isPaired()) {
+          // ignore: unawaited_futures
+          syncService!.push().catchError((_) {});
+        }
+      } catch (_) {}
       await _load();
       if (mounted) {
         setState(() {
@@ -355,6 +447,14 @@ class _NotesPageState extends ConsumerState<NotesPage> {
         'Untitled ${DateTime.now().toIso8601String().substring(0, 10)}';
     final rel = await widget.vault
         .createNote(title: title, body: '# $title\n\n', tags: []);
+    try {
+      vaultGit?.scheduleCommit('create $rel');
+      indexer?.syncFromVault(ocrByPath: ocrTextCache);
+      if (syncService != null && await syncService!.isPaired()) {
+        // ignore: unawaited_futures
+        syncService!.push().catchError((_) {});
+      }
+    } catch (_) {}
     await _load();
     final created = notes.where((n) => n.path == rel).toList();
     if (created.isNotEmpty) _open(created.first);
@@ -2165,12 +2265,12 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                                       ]),
                       ),
                       if (inspectorOpen)
-                        Container(
-                          width: 300,
-                          decoration: BoxDecoration(
-                              color: const Color(0xFF14131A),
-                              border: Border(left: BorderSide(color: line))),
-                          child: _inspectorPane(line),
+                        InspectorPane(
+                          note: active,
+                          assets: assets,
+                          orphans: orphans,
+                          ocrTextCache: ocrTextCache,
+                          onClose: () => setState(() => inspectorOpen = false),
                         ),
                     ]),
         ),
@@ -2259,216 +2359,6 @@ class _NotesPageState extends ConsumerState<NotesPage> {
     );
   }
 
-  Widget _inspectorPane(Color line) {
-    final a = active;
-    return Column(children: [
-      Container(
-          height: 44,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: BoxDecoration(
-              color: const Color(0xFF0E0D12),
-              border: Border(bottom: BorderSide(color: line))),
-          child: Row(children: [
-            Icon(Icons.view_sidebar_outlined,
-                size: 14, color: Colors.grey[500]),
-            const SizedBox(width: 8),
-            Text('Inspector',
-                style: GoogleFonts.inter(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: Colors.white)),
-            const Spacer(),
-            IconButton(
-                icon: const Icon(Icons.close, size: 14, color: Colors.grey),
-                onPressed: () => setState(() => inspectorOpen = false),
-                tooltip: 'Hide',
-                style: IconButton.styleFrom(minimumSize: const Size(28, 28)))
-          ])),
-      Expanded(
-        child: a == null
-            ? Center(
-                child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(mainAxisSize: MainAxisSize.min, children: [
-                      Icon(Icons.insights, color: Colors.grey[700]),
-                      const SizedBox(height: 8),
-                      Text('No selection',
-                          style: GoogleFonts.inter(
-                              color: Colors.grey[500], fontSize: 12)),
-                      Text('${notes.length} notes · ${assets.length} assets',
-                          style: GoogleFonts.jetBrainsMono(
-                              color: Colors.grey[600], fontSize: 11))
-                    ])))
-            : ListView(padding: const EdgeInsets.all(12), children: [
-                Text(a.title,
-                    style: GoogleFonts.inter(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white)),
-                const SizedBox(height: 4),
-                Text(a.path,
-                    style: GoogleFonts.jetBrainsMono(
-                        fontSize: 10, color: Colors.grey[500])),
-                const SizedBox(height: 10),
-                Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: a.tags
-                        .map((t) => Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(
-                                color: const Color(0xFF252433),
-                                borderRadius: BorderRadius.circular(20),
-                                border: Border.all(color: line)),
-                            child: Text('#$t',
-                                style: GoogleFonts.jetBrainsMono(
-                                    fontSize: 10, color: Colors.white))))
-                        .toList()),
-                const SizedBox(height: 14),
-                Divider(color: line),
-                const SizedBox(height: 8),
-                Text('CONNECTIONS',
-                    style: GoogleFonts.inter(
-                        fontSize: 10,
-                        letterSpacing: 1.1,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.grey[500])),
-                const SizedBox(height: 8),
-                if (a.links.isEmpty)
-                  Text('No outgoing links — type [[',
-                      style: GoogleFonts.inter(
-                          fontSize: 11, color: Colors.grey[600]))
-                else
-                  ...a.links.map((l) => Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: InkWell(
-                          onTap: () {
-                            final t = notes
-                                .where((n) => n.title
-                                    .toLowerCase()
-                                    .contains(l.toLowerCase()))
-                                .toList();
-                            if (t.isNotEmpty) _open(t.first);
-                          },
-                          borderRadius: BorderRadius.circular(8),
-                          child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 7),
-                              decoration: BoxDecoration(
-                                  color: const Color(0xFF1E1D26),
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(
-                                      color: const Color(0xFF8B7FF5)
-                                          .withValues(alpha: 0.3))),
-                              child: Row(children: [
-                                const Icon(Icons.link,
-                                    size: 12, color: Color(0xFF8B7FF5)),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                    child: Text(l,
-                                        style: GoogleFonts.inter(
-                                            fontSize: 11, color: Colors.white),
-                                        overflow: TextOverflow.ellipsis))
-                              ]))))),
-                const SizedBox(height: 12),
-                Text('BACKLINKS · ${_backlinks().length}',
-                    style: GoogleFonts.inter(
-                        fontSize: 10,
-                        letterSpacing: 1.1,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.grey[500])),
-                const SizedBox(height: 8),
-                if (_backlinks().isEmpty)
-                  Text('No backlinks yet',
-                      style: GoogleFonts.inter(
-                          fontSize: 11, color: Colors.grey[600]))
-                else
-                  ..._backlinks().map((b) => Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: InkWell(
-                          onTap: () => _open(b),
-                          borderRadius: BorderRadius.circular(8),
-                          child: Container(
-                              padding: const EdgeInsets.all(10),
-                              decoration: BoxDecoration(
-                                  color: const Color(0xFF1A1820),
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(color: line)),
-                              child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(b.title,
-                                        style: GoogleFonts.inter(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w600,
-                                            color: Colors.white),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis),
-                                    Text(b.body.replaceAll('\n', ' ').take(60),
-                                        style: GoogleFonts.inter(
-                                            fontSize: 10,
-                                            color: Colors.grey[500]),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis)
-                                  ]))))),
-                const SizedBox(height: 12),
-                Divider(color: line),
-                const SizedBox(height: 8),
-                Text(
-                    'FILES · ${assets.where((f) => a.raw.contains(f.relPath)).length}',
-                    style: GoogleFonts.inter(
-                        fontSize: 10,
-                        letterSpacing: 1.1,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.grey[500])),
-                const SizedBox(height: 8),
-                ...assets
-                    .where((f) => a.raw.contains(f.relPath))
-                    .take(6)
-                    .map((f) => Padding(
-                        padding: const EdgeInsets.only(bottom: 6),
-                        child: Row(children: [
-                          Icon(f.isImage ? Icons.image : Icons.picture_as_pdf,
-                              size: 14, color: Colors.grey[500]),
-                          const SizedBox(width: 8),
-                          Expanded(
-                              child: Text(f.name,
-                                  style: GoogleFonts.inter(
-                                      fontSize: 11, color: Colors.grey[300]),
-                                  overflow: TextOverflow.ellipsis)),
-                          Text(_formatBytes(f.bytes),
-                              style: GoogleFonts.jetBrainsMono(
-                                  fontSize: 10, color: Colors.grey[600]))
-                        ]))),
-                if (assets.where((f) => a.raw.contains(f.relPath)).isEmpty)
-                  Text('No attachments',
-                      style: GoogleFonts.inter(
-                          fontSize: 11, color: Colors.grey[600])),
-                const SizedBox(height: 16),
-                if (a.isHandwritten)
-                  Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                          color: const Color(0xFF1A1820),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: line)),
-                      child: Row(children: [
-                        Container(
-                            width: 6,
-                            height: 6,
-                            decoration: const BoxDecoration(
-                                color: Colors.amber, shape: BoxShape.circle)),
-                        const SizedBox(width: 8),
-                        Text(
-                            'handwritten · ${a.frontmatter['source']?['ocrStatus'] ?? 'pending'}',
-                            style: GoogleFonts.inter(
-                                fontSize: 11, color: Colors.grey[400]))
-                      ])),
-              ]),
-      ),
-    ]);
-  }
 
   Widget _buildMapTab(Color line) {
     return Column(children: [

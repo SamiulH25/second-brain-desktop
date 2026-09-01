@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:drift/drift.dart';
-import 'package:path/path.dart' as p;
 import '../vault/vault.dart';
 import 'app_db.dart';
 import 'blake.dart';
@@ -57,21 +56,61 @@ class VaultIndexer {
           await db.deleteNoteById(dn.id);
         }
       }
-      // assets
+      // assets — compute small hash (stream 1MB) for sync dedup, skip >20MB to avoid jank
       for (final a in assets) {
-        // hash not computed for assets here to avoid large I/O — leave empty
+        String h = '';
+        try {
+          if (a.bytes < 20 * 1024 * 1024) {
+            h = await blake3FileAsync('${vault.path}/${a.relPath}');
+          }
+        } catch (_) {}
         await db.upsertAsset(AssetsCompanion(
           id: Value(a.relPath),
           path: Value(a.relPath),
-          hash: Value(''),
-          mime: Value(a.isImage ? 'image' : a.isPdf ? 'application/pdf' : null),
+          hash: Value(h),
+          mime: Value(a.isImage
+              ? 'image'
+              : a.isPdf
+                  ? 'application/pdf'
+                  : a.relPath.endsWith('.ink.json')
+                      ? 'application/json'
+                      : null),
           bytes: Value(a.bytes),
           modified: Value(a.modified.toIso8601String()),
         ));
       }
-      // rebuild FTS
+      // handwritings — populate from sidecars so FTS can use ocr text (also keep sidecar as truth)
+      for (final a in assets) {
+        if (!a.isImage && !a.relPath.endsWith('.png')) continue;
+        final sc = await vault.readOcrSidecar(a.relPath);
+        if (sc != null) {
+          await db.upsertHandwriting(HandwritingsCompanion(
+            assetPath: Value(a.relPath),
+            ocrText: Value(sc.text),
+            boxesJson: Value(sc.boxes.isEmpty ? null : sc.boxes.map((b) => b.toJson()).toString()),
+            status: Value(sc.status),
+            model: Value(sc.model),
+            confidence: Value(sc.confidence),
+          ));
+        }
+      }
+      // rebuild FTS — include ocr from sidecars + handwriting table fallback
+      // if ocrByPath empty, rebuild from handwritings table
+      Map<String, String> effectiveOcr = ocrByPath;
+      if (effectiveOcr.isEmpty) {
+        // build ocrByPath from handwritings per note assetRefs
+        effectiveOcr = {};
+        for (final n in notes) {
+          final parts = <String>[];
+          for (final rel in n.assetRefs) {
+            final hw = await db.handwritingByAsset(rel);
+            if (hw != null && hw.ocrText.trim().isNotEmpty) parts.add(hw.ocrText);
+          }
+          if (parts.isNotEmpty) effectiveOcr[n.path] = parts.join('\n\n');
+        }
+      }
       final allDbNotes = await db.allNotes();
-      await db.rebuildFts(allDbNotes, ocrByPath);
+      await db.rebuildFts(allDbNotes, effectiveOcr);
     } finally {
       _indexing = false;
     }

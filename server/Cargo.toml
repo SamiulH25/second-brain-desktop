@@ -14,6 +14,9 @@ clap = { version = "4", features = ["derive", "env"] }
 sqlx = { version = "0.7", features = ["runtime-tokio-rustls", "sqlite", "json"] }
 anyhow = "1"
 blake3 = "1"
+sha2 = "0.10"
+hex = "0.4"
+mime_guess = "2"
 notify = "6"
 notify-debouncer-mini = "0.4"
 chrono = { version = "0.4", features = ["serde"] }

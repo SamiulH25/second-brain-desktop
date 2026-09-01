@@ -40,9 +40,31 @@ class VaultConfig {
         if (!await readme.exists()) {
           await readme.writeAsString('# Second Brain\n\nLocal-first vault at `$homeVault`.\n');
         }
+        // seed from repo vault if present (copy sample notes once)
+        try {
+          // try relative to current file via Platform.resolvedExecutable
+          final candidates = [
+            p.join(Directory.current.path, 'vault'),
+            p.join(p.dirname(Platform.resolvedExecutable), 'vault'),
+            '/home/bob2142/dev/second-brain/vault',
+          ];
+          for (final cand in candidates) {
+            final notesDir = Directory(p.join(cand, 'notes'));
+            if (await notesDir.exists()) {
+              final files = await notesDir.list(recursive: true).where((e) => e is File && e.path.endsWith('.md')).cast<File>().toList();
+              for (final f in files.take(5)) {
+                final rel = p.relative(f.path, from: cand);
+                final dest = File(p.join(homeVault, rel));
+                if (!await dest.exists()) {
+                  await dest.parent.create(recursive: true);
+                  await f.copy(dest.path);
+                }
+              }
+              break;
+            }
+          }
+        } catch (_) {}
       } catch (_) {}
-      // If we just created home and dev vault exists with sample notes, offer migration hint via returning home (not dev)
-      // Dev vault remains accessible via Settings → Change vault path
       return homeVault;
     }
     // HOME exists — use it (even if dev also exists). Dev fallback only when HOME path is not writable / missing

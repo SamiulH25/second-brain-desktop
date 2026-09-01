@@ -1,6 +1,7 @@
 use axum::{
+    body::Bytes,
     extract::{Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Json},
     routing::{get, post},
     Router,
@@ -75,10 +76,20 @@ async fn push(State(s): State<Arc<AppState>>, headers: HeaderMap, Json(body): Js
                 let _ = tokio::fs::remove_file(&full).await;
             } else {
                 // conflict check: if file exists and hash differs, save history
+                // Parity with app's sha256 truncated (16 hex) + blake3. Accept either.
                 let existing = tokio::fs::read_to_string(&full).await.unwrap_or_default();
                 let incoming_hash = ch.get("hash").and_then(|v| v.as_str()).unwrap_or("");
-                let existing_hash = blake3::hash(existing.as_bytes()).to_hex().to_string();
-                if !existing.is_empty() && incoming_hash != existing_hash && incoming_hash != "" {
+                let existing_b3 = blake3::hash(existing.as_bytes()).to_hex().to_string();
+                let existing_b3_16 = existing_b3[..16].to_string();
+                // sha256 truncated 16 for parity with app/blake.dart sha256 substring
+                use sha2::{Sha256, Digest};
+                let mut hasher = Sha256::new();
+                hasher.update(existing.as_bytes());
+                let sha_full = hex::encode(hasher.finalize());
+                let sha16 = sha_full[..16].to_string();
+                let matches = incoming_hash == existing_b3 || incoming_hash == existing_b3_16 || incoming_hash == sha16 || incoming_hash == sha_full;
+                let existing_hash = existing_b3; // for conflict payload
+                if !existing.is_empty() && !matches && !incoming_hash.is_empty() {
                     let _ = db::insert_history(&s.db, path, &existing).await;
                     // collect conflict to return 409-like info but still apply incoming (last-write-wins) and let client create conflict file if desired
                     conflicts.push(serde_json::json!({"path": path, "serverHash": existing_hash, "serverBody": existing}));
@@ -108,9 +119,51 @@ async fn get_file(State(s): State<Arc<AppState>>, Query(q): Query<FileQ>, header
     if !check_auth(&s, &headers) { return (StatusCode::UNAUTHORIZED, "unauthorized").into_response(); }
     let full = s.vault.join(q.path.trim_start_matches('/'));
     match tokio::fs::read(&full).await {
-        Ok(bytes) => (StatusCode::OK, bytes).into_response(),
+        Ok(bytes) => {
+            let hash = blake3::hash(&bytes).to_hex().to_string();
+            let etag = format!("\"{}\"", &hash[..16]);
+            let mime = mime_guess::from_path(&full).first_or_octet_stream().to_string();
+            let mut resp = (StatusCode::OK, bytes).into_response();
+            resp.headers_mut().insert(header::ETAG, etag.parse().unwrap());
+            resp.headers_mut().insert(header::CONTENT_TYPE, mime.parse().unwrap());
+            resp.headers_mut().insert(header::CACHE_CONTROL, "private, max-age=60".parse().unwrap());
+            resp
+        },
         Err(_) => (StatusCode::NOT_FOUND, Vec::new()).into_response(),
     }
+}
+
+async fn put_file(State(s): State<Arc<AppState>>, Query(q): Query<FileQ>, headers: HeaderMap, body: Bytes) -> impl IntoResponse {
+    if !check_auth(&s, &headers) { return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"unauthorized"}))).into_response(); }
+    // guard large uploads via streaming to tmp file (body is already buffered but we write atomically)
+    if body.len() > 100 * 1024 * 1024 {
+        return (StatusCode::PAYLOAD_TOO_LARGE, Json(serde_json::json!({"error":"too large, max 100MB"}))).into_response();
+    }
+    let full = s.vault.join(q.path.trim_start_matches('/'));
+    // prevent path traversal and .secondbrain writes
+    if q.path.contains("..") || q.path.contains(".secondbrain") {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"invalid path"}))).into_response();
+    }
+    if let Some(parent) = full.parent() { let _ = tokio::fs::create_dir_all(parent).await; }
+    // save history if overwriting text file
+    if let Ok(old) = tokio::fs::read_to_string(&full).await {
+        if !old.is_empty() { let _ = db::insert_history(&s.db, &q.path, &old).await; }
+    }
+    let tmp = full.with_extension("tmp");
+    // atomic write
+    if let Err(e) = tokio::fs::write(&tmp, &body).await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response();
+    }
+    let _ = tokio::fs::rename(&tmp, &full).await;
+    // log to sync_log for pull — for binary assets don't store raw content (pull will fetch via GET /vault/file)
+    let hash = blake3::hash(&body).to_hex().to_string();
+    let trunc = hash[..16].to_string();
+    let is_text = q.path.ends_with(".md") || q.path.ends_with(".json") || q.path.ends_with(".txt");
+    let content_val = if is_text { String::from_utf8_lossy(&body).to_string() } else { String::new() };
+    let change = serde_json::json!({"op":"upsert","entity": if q.path.starts_with("assets/") {"asset"} else {"note"}, "path": q.path, "hash": trunc, "content": content_val});
+    let _ = db::insert_change(&s.db, 0, &change).await;
+    let _ = s.tx.send(change.to_string());
+    (StatusCode::OK, Json(serde_json::json!({"ok": true, "hash": trunc, "bytes": body.len()}))).into_response()
 }
 
 async fn ws_handler(State(s): State<Arc<AppState>>, headers: HeaderMap, ws: axum::extract::ws::WebSocketUpgrade) -> impl IntoResponse {
@@ -162,7 +215,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/health", get(health))
         .route("/sync/pull", get(pull))
         .route("/sync/push", post(push))
-        .route("/vault/file", get(get_file))
+        .route("/vault/file", get(get_file).put(put_file))
         .route("/sync/stream", get(ws_handler))
         .layer(CorsLayer::permissive())
         .with_state(state);

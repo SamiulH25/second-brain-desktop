@@ -150,6 +150,27 @@ class SyncService {
     }
   }
 
+  /// Drain outbox on reconnect — retry up to 50 pending
+  Future<void> retryOutbox() async {
+    final url = await serverUrl;
+    final tok = await token;
+    if (url == null || tok == null) return;
+    final pending = await (db.select(db.syncLogs)..limit(50)).get();
+    if (pending.isEmpty) return;
+    final changes = pending.map((r) => r.body != null ? jsonDecode(r.body!) : {}).whereType<Map<String, dynamic>>().toList();
+    if (changes.isEmpty) return;
+    try {
+      final dev = await deviceId;
+      final r = await dio.post('$url/sync/push', data: {'changes': changes, 'device_id': dev}, options: Options(headers: _headers(tok)));
+      final seq = (r.data['seq'] as num?)?.toInt();
+      if (seq != null) await _setLastSeq(seq);
+      // clear drained
+      for (final p in pending) {
+        await (db.delete(db.syncLogs)..where((t) => t.seq.equals(p.seq))).go();
+      }
+    } catch (_) {}
+  }
+
   Future<void> connectWs(void Function(Map<String, dynamic> msg) onMsg) async {
     final url = await serverUrl;
     final tok = await token;
@@ -175,8 +196,15 @@ class SyncService {
   Future<void> startPolling() async {
     _pollTimer?.cancel();
     await pull();
-    _pollTimer = Timer.periodic(const Duration(seconds: 30), (_) => pull());
-    await connectWs((_) => pull());
+    await retryOutbox();
+    _pollTimer = Timer.periodic(const Duration(seconds: 30), (_) async {
+      await pull();
+      await retryOutbox();
+    });
+    await connectWs((_) async {
+      await pull();
+      await retryOutbox();
+    });
   }
 
   Future<void> disconnect() async {

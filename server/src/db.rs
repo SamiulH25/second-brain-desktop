@@ -13,6 +13,19 @@ pub async fn migrate(pool: &SqlitePool) -> anyhow::Result<()> {
             id TEXT, seq INT, body TEXT, ts TEXT
         )"
     ).execute(pool).await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS assets (
+            id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, hash TEXT, mime TEXT, bytes INT, modified TEXT, note_id TEXT
+        )"
+    ).execute(pool).await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS edges (
+            from_id TEXT NOT NULL, to_id TEXT NOT NULL, kind TEXT NOT NULL, label TEXT, PRIMARY KEY (from_id, to_id, kind)
+        )"
+    ).execute(pool).await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_sync_log_seq ON sync_log(seq)").execute(pool).await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_edges_from ON edges(from_id)").execute(pool).await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_edges_to ON edges(to_id)").execute(pool).await?;
     Ok(())
 }
 

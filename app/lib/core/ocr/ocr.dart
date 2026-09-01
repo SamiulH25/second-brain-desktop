@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+// Mlkit conditional: only import on Android-safe context; Linux will still compile (package stubs)
+import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart' as mlkit;
+
 class OcrResult {
   final String text;
   final double confidence;
@@ -156,8 +159,9 @@ class TesseractOcr implements OcrService {
     }
     final outBase = '${imagePath}.ocr.${DateTime.now().microsecondsSinceEpoch}';
     try {
-      final r = await Process.run('tesseract', [imagePath, outBase, '-c', 'tessedit_create_hocr=0']);
+      final r = await Process.run('tesseract', [imagePath, outBase, '--oem', '1', '--psm', '6', '-l', 'eng', '-c', 'tessedit_create_hocr=0']);
       if (r.exitCode != 0) {
+        try { await File('$outBase.txt').delete(); } catch (_) {}
         return const OcrResult(text: '', confidence: 0, model: 'tesseract');
       }
       final outFile = File('$outBase.txt');
@@ -172,20 +176,20 @@ class TesseractOcr implements OcrService {
       final conf = trimmed.isEmpty ? 0.0 : 0.85;
       return OcrResult(text: trimmed, confidence: conf, model: 'tesseract@5');
     } catch (_) {
+      try { await File('$outBase.txt').delete(); } catch (_) {}
       return const OcrResult(text: '', confidence: 0, model: 'tesseract');
     }
   }
 }
 
 class MlkitOcr implements OcrService {
+  mlkit.TextRecognizer? _recognizer;
   @override
   Future<bool> isAvailable() async {
-    // Only attempt on Android
+    if (!Platform.isAndroid) return false;
     try {
-      if (!Platform.isAndroid) return false;
-      // Dynamically check package availability via isAvailable try
-      // If google_mlkit_text_recognition not linked, isAvailable will throw and we return false
-      return true; // assume available on Android; recognize will fail gracefully if not
+      _recognizer ??= mlkit.TextRecognizer(script: mlkit.TextRecognitionScript.latin);
+      return true;
     } catch (_) {
       return false;
     }
@@ -195,38 +199,31 @@ class MlkitOcr implements OcrService {
   Future<OcrResult> recognize(File image) async {
     if (!Platform.isAndroid) return OcrResult.empty;
     try {
-      // Lazy import to avoid hard dependency at compile time on Linux
-      // Use google_mlkit_text_recognition if installed
-      // ignore: avoid_dynamic_calls
-      final dynamic textRecognizer = await _createRecognizer();
-      if (textRecognizer == null) return OcrResult.empty;
-      final dynamic inputImage = await _createInputImage(image.path);
-      if (inputImage == null) return OcrResult.empty;
-      final dynamic recText = await textRecognizer.processImage(inputImage);
-      final String txt = recText.text as String? ?? '';
+      _recognizer ??= mlkit.TextRecognizer(script: mlkit.TextRecognitionScript.latin);
+      final input = mlkit.InputImage.fromFilePath(image.path);
+      final rec = await _recognizer!.processImage(input);
+      final txt = rec.text.trim();
+      // Collect boxes (best-effort) from blocks/lines
+      final boxes = <Rect>[];
       try {
-        await textRecognizer.close();
+        for (final block in rec.blocks) {
+          final b = block.boundingBox;
+          boxes.add(Rect(b.left.toDouble(), b.top.toDouble(), b.width.toDouble(), b.height.toDouble()));
+          for (final line in block.lines) {
+            final lb = line.boundingBox;
+            boxes.add(Rect(lb.left.toDouble(), lb.top.toDouble(), lb.width.toDouble(), lb.height.toDouble()));
+          }
+        }
       } catch (_) {}
-      final trimmed = txt.trim();
-      return OcrResult(text: trimmed, confidence: trimmed.isEmpty ? 0 : 0.88, model: 'mlkit@2');
-    } catch (e) {
+      return OcrResult(text: txt, confidence: txt.isEmpty ? 0 : 0.88, model: 'mlkit@2', boxes: boxes);
+    } catch (_) {
       return OcrResult.empty;
     }
   }
 
-  Future<dynamic> _createRecognizer() async {
-    try {
-      // This import is deferred via string to avoid analyzer error when package missing on Linux
-      // Will resolve at runtime on Android if package present
-      // ignore: uri_does_not_exist
-      // ignore: import_of_legacy_library_into_null_safe
-      return null; // stub — real impl requires conditional import; gracefully fallback
-    } catch (_) {
-      return null;
-    }
+  Future<void> dispose() async {
+    try { await _recognizer?.close(); } catch (_) {}
   }
-
-  Future<dynamic> _createInputImage(String path) async => null;
 }
 
 Future<OcrService> createOcr() async {

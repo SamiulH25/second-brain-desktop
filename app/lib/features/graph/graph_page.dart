@@ -135,12 +135,30 @@ class _GraphPageState extends State<GraphPage>
   List<VaultNote> _filteredNotes() {
     if (filter == 'handwritten')
       return widget.notes.where((n) => n.isHandwritten).toList();
-    if (filter == 'physics')
+    if (filter.startsWith('#')) {
+      final tag = filter.substring(1);
+      return widget.notes.where((n) => n.tags.contains(tag) || n.path.contains(tag)).toList();
+    }
+    if (filter == 'physics') {
       return widget.notes
           .where(
               (n) => n.tags.contains('physics') || n.path.contains('physics'))
           .toList();
+    }
+    if (filter.startsWith('source:')) {
+      final src = filter.substring(7);
+      return widget.notes.where((n) => n.frontmatter['source']?.toString().contains(src) ?? n.isHandwritten && src == 'handwritten').toList();
+    }
     return widget.notes;
+  }
+
+  List<String> get availableTags {
+    final counts = <String, int>{};
+    for (final n in widget.notes) {
+      for (final t in n.tags) counts[t] = (counts[t] ?? 0) + 1;
+    }
+    final sorted = counts.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+    return sorted.take(6).map((e) => e.key).toList();
   }
 
   void _applyFilter(String f) {
@@ -329,9 +347,11 @@ class _GraphPageState extends State<GraphPage>
                 const SizedBox(width: 6),
                 _filterChip('Handwritten', filter == 'handwritten',
                     () => _applyFilter('handwritten')),
-                const SizedBox(width: 6),
-                _filterChip('#physics', filter == 'physics',
-                    () => _applyFilter('physics')),
+                for (final tag in availableTags.take(3)) ...[
+                  const SizedBox(width: 6),
+                  _filterChip('#$tag', filter == '#$tag',
+                      () => _applyFilter('#$tag')),
+                ],
                 const Spacer(),
                 Container(
                   decoration: BoxDecoration(
